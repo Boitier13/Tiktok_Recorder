@@ -1,0 +1,191 @@
+name: build-windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - 'arena/**'
+    paths:
+      - 'Multi-Stream-Recorder.py'
+      - 'msr/**'
+      - 'requirements.txt'
+      - 'assets/**'
+      - 'packaging/**'
+      - '.github/workflows/build-windows.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  portable:
+    name: portable Windows ZIP
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller psutil
+
+      - name: Freeze Multi-Stream-Recorder (onedir, no console)
+        shell: pwsh
+        run: |
+          pyinstaller packaging/multi_stream_recorder.spec 2>&1 | Tee-Object -FilePath pyi.log
+          if ($LASTEXITCODE -ne 0) {
+            $tail = (Get-Content pyi.log | Select-Object -Last 60) -join '%0A'
+            Write-Output "::error title=PyInstaller failed::$tail"
+            exit 1
+          }
+
+      - name: Build the streamlink CLI as a bundled exe
+        shell: pwsh
+        # --onedir (not --onefile): a onefile streamlink would re-extract its
+        # whole payload on every start and blow msr/deps.py's 5 s check.
+        # A dedicated contents dir avoids colliding with the app's _internal.
+        run: |
+          pyinstaller --noconfirm --clean --onedir --console `
+            --name streamlink `
+            --contents-directory _runtime_streamlink `
+            --collect-all streamlink `
+            --copy-metadata streamlink `
+            packaging/streamlink_entry.py 2>&1 | Tee-Object -FilePath pyi-streamlink.log
+          if ($LASTEXITCODE -ne 0) {
+            $tail = (Get-Content pyi-streamlink.log | Select-Object -Last 60) -join '%0A'
+            Write-Output "::error title=streamlink freeze failed::$tail"
+            exit 1
+          }
+
+      - name: Fetch yt-dlp and FFmpeg builds
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          try {
+            # Direct latest-asset URL: no API call, no rate limit.
+            Invoke-WebRequest -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile 'yt-dlp.exe'
+
+            # Official BtbN FFmpeg builds: direct GitHub download, no API.
+            $zip = 'ffmpeg-win64.zip'
+            Invoke-WebRequest -Uri 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip' -OutFile $zip
+            Expand-Archive -Path $zip -DestinationPath 'ffmpeg-extract'
+            $bin = (Get-ChildItem 'ffmpeg-extract' -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1).DirectoryName
+            if (-not $bin) { throw 'ffmpeg.exe not found inside the downloaded zip' }
+            Copy-Item (Join-Path $bin 'ffmpeg.exe') 'ffmpeg.exe'
+            Copy-Item (Join-Path $bin 'ffprobe.exe') 'ffprobe.exe'
+            Get-Item 'yt-dlp.exe', 'ffmpeg.exe', 'ffprobe.exe' | Select-Object Name, Length
+          } catch {
+            $msg = ($_ | Out-String).Trim() -replace "`r?`n", '%0A'
+            Write-Output "::error title=Tool download failed::$msg"
+            exit 1
+          }
+
+      - name: Assemble the portable folder
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          try {
+            $root = 'dist\Multi-Stream-Recorder'
+            Copy-Item 'dist\streamlink\streamlink.exe' $root
+            Copy-Item 'dist\streamlink\_runtime_streamlink' "$root\_runtime_streamlink" -Recurse
+            Copy-Item 'yt-dlp.exe' $root
+            Copy-Item 'ffmpeg.exe' $root
+            Copy-Item 'ffprobe.exe' $root
+            Copy-Item 'packaging\PORTABLE-README.txt' "$root\PORTABLE-README.txt"
+            Get-ChildItem $root | Select-Object Name, Length
+          } catch {
+            $msg = ($_ | Out-String).Trim() -replace "`r?`n", '%0A'
+            Write-Output "::error title=Assemble failed::$msg"
+            exit 1
+          }
+
+      - name: Smoke-test the tools and the app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          try {
+            $root = (Resolve-Path 'dist\Multi-Stream-Recorder').Path
+            $env:Path = "$root;$env:Path"
+
+            & "$root\yt-dlp.exe" --version
+            if ($LASTEXITCODE -ne 0) { throw "yt-dlp --version failed (exit $LASTEXITCODE)" }
+
+            & "$root\streamlink.exe" --version
+            if ($LASTEXITCODE -ne 0) { throw "streamlink --version failed (exit $LASTEXITCODE)" }
+
+            & "$root\ffmpeg.exe" -version | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "ffmpeg -version failed (exit $LASTEXITCODE)" }
+            & "$root\ffprobe.exe" -version | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "ffprobe -version failed (exit $LASTEXITCODE)" }
+
+            # Windowed exe: no visible output by design, the exit code is the test.
+            & "$root\Multi-Stream-Recorder.exe" --version
+            if ($LASTEXITCODE -ne 0) { throw "app --version failed (exit $LASTEXITCODE)" }
+
+            # --json runs the full startup gate (dependency checks included).
+            $dataDir = Join-Path $env:RUNNER_TEMP 'msr-smoke'
+            New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+            & "$root\Multi-Stream-Recorder.exe" --json --data-dir $dataDir
+            if ($LASTEXITCODE -ne 0) { throw "app --json failed (exit $LASTEXITCODE)" }
+          } catch {
+            $msg = ($_ | Out-String).Trim() -replace "`r?`n", '%0A'
+            Write-Output "::error title=Smoke test failed::$msg"
+            exit 1
+          }
+
+      - name: Launch the real GUI for a few seconds
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          try {
+            $root = (Resolve-Path 'dist\Multi-Stream-Recorder').Path
+            $dataDir = Join-Path $env:RUNNER_TEMP 'msr-gui'
+            New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+            $proc = Start-Process -FilePath "$root\Multi-Stream-Recorder.exe" `
+              -ArgumentList @('--data-dir', $dataDir) -PassThru
+            Start-Sleep -Seconds 12
+            if ($proc.HasExited) { throw "GUI exited early with code $($proc.ExitCode)" }
+            Stop-Process -Id $proc.Id -Force
+          } catch {
+            $msg = ($_ | Out-String).Trim() -replace "`r?`n", '%0A'
+            Write-Output "::error title=GUI launch failed::$msg"
+            exit 1
+          }
+
+      - name: Package the ZIP
+        shell: pwsh
+        run: |
+          Compress-Archive -Path 'dist\Multi-Stream-Recorder\*' `
+            -DestinationPath 'Multi-Stream-Recorder-portable-win64.zip' -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Multi-Stream-Recorder-portable-win64
+          path: Multi-Stream-Recorder-portable-win64.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish rolling GitHub release (main only)
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = 'Multi-Stream-Recorder-portable-win64.zip'
+          gh release view portable-latest > $null 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            gh release create portable-latest $zip --prerelease `
+              --title 'Portable Windows build (latest main)' `
+              --notes 'Portable ZIP built by GitHub Actions. Unzip and double-click Multi-Stream-Recorder.exe — nothing else to install (streamlink, yt-dlp and FFmpeg are bundled). Replaced automatically on every green build of main. / ZIP portable construit par GitHub Actions : décompressez et double-cliquez sur Multi-Stream-Recorder.exe.'
+          } else {
+            gh release upload portable-latest $zip --clobber
+            gh release edit portable-latest --notes 'Portable ZIP built by GitHub Actions. Unzip and double-click Multi-Stream-Recorder.exe — nothing else to install (streamlink, yt-dlp and FFmpeg are bundled). Replaced automatically on every green build of main. / ZIP portable construit par GitHub Actions : décompressez et double-cliquez sur Multi-Stream-Recorder.exe.'
+          }

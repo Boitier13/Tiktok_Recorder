@@ -53,6 +53,11 @@ import signal
 import sys
 import threading
 
+# On Windows every recording worker is a fresh copy of this program (spawn);
+# freeze_support lets that copy exit immediately instead of starting a second
+# GUI. No-op on POSIX, mandatory once the app is frozen as an .exe.
+mp.freeze_support()
+
 # A spawned recording worker re-runs this file as ``__mp_main__`` before it unpickles
 # ``msr.worker.record_worker``. Skip the GUI-side imports there: they loaded tkinter, the
 # whole GUI and the tray/notification libraries into every worker (about 1.3 s per start).

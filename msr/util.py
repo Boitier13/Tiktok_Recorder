@@ -732,6 +732,12 @@ def check_for_updates(current_version, callback=None):
                   called if a newer version is found. A 2-arg callback is
                   still accepted. The GUI schedules work with root.after.
     """
+    # Bundled .exe builds never check: a source zipball cannot rebuild the
+    # frozen launcher, so offering "update" would only offer a broken
+    # self-replacement (and a permanent warning banner).
+    if getattr(sys, "frozen", False):
+        return
+
     def _check():
         try:
             url = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"

@@ -27,6 +27,8 @@ __pycache__/
 dist/
 build/
 *.spec
+# ...but the portable-build spec is source, not a build product.
+!packaging/*.spec
 .venv/
 venv/
 

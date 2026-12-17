@@ -260,6 +260,47 @@ class RemuxAtomicTests(FakeBase):
         self.assert_raw_intact()
 
 
+class LandscapeRemuxTests(FakeBase):
+    """Forcing 16:9 re-encodes with the right filter; a wide source stays a copy."""
+
+    def remux_argv(self):
+        return self.fake.remuxes()[-1]["argv"]
+
+    def test_pad_reencodes_with_black_bars(self):
+        ok, _size, err = self.remux("ok", landscape="pad")
+        self.assertTrue(ok, err)
+        argv = self.remux_argv()
+        self.assertIn("-vf", argv)
+        self.assertIn("pad=1280:720", argv[argv.index("-vf") + 1])
+        self.assertIn("libx264", argv)
+        self.assertIn("copy", argv)      # audio stays a stream copy
+        self.assert_raw_intact()
+
+    def test_blur_fills_the_frame_with_a_blurred_backdrop(self):
+        ok, _size, err = self.remux("ok", landscape="blur")
+        self.assertTrue(ok, err)
+        vf = self.remux_argv()
+        vf = vf[vf.index("-vf") + 1]
+        self.assertIn("boxblur", vf)
+        self.assertIn("crop=1280:720", vf)
+        self.assertIn("overlay", vf)
+        self.assert_raw_intact()
+
+    def test_a_source_already_16_9_stays_a_stream_copy(self):
+        with mock.patch.object(worker_mod, "_probe_video_size", lambda *a: (1920, 1080)):
+            ok, _size, err = self.remux("ok", landscape="pad")
+        self.assertTrue(ok, err)
+        self.assertNotIn("-vf", self.remux_argv())
+        self.assertIn("copy", self.remux_argv())
+        self.assert_raw_intact()
+
+    def test_an_unknown_mode_is_off(self):
+        ok, _size, err = self.remux("ok", landscape="zoom")
+        self.assertTrue(ok, err)
+        self.assertNotIn("-vf", self.remux_argv())
+        self.assert_raw_intact()
+
+
 class RemuxHangTests(FakeBase):
     def test_a_hung_ffmpeg_is_killed_after_the_stall_timeout(self):
         start = time.monotonic()

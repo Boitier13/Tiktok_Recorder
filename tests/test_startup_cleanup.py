@@ -159,7 +159,8 @@ class FakeRemux:
         self.max_in_flight = 0
 
     def __call__(self, raw_file, mp4_file, ffmpeg_path, logger, timeout=600,
-                 progress_cb=None, low_priority=False, cancel_event=None):
+                 progress_cb=None, low_priority=False, cancel_event=None,
+                 landscape="off"):
         with self._lock:
             self.in_flight += 1
             self.max_in_flight = max(self.max_in_flight, self.in_flight)

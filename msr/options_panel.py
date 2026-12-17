@@ -49,7 +49,7 @@ GROUPS = (
     ("Recording", False, (
         row("Recording", "quality", "Quality", "choice", "best = highest available",
             "streamlink / yt-dlp quality name. Unknown names fall back to best.",
-            choices=("best", "1080p60", "1080p", "720p60", "720p", "480p", "worst"), width=10),
+            choices=("best", "720p60", "720p", "480p", "worst"), width=10),
         row("Recording", "filename_pattern", "File name", "pattern", "",
             "Tokens: {username} {platform} {date} {time} {timestamp} {title}\n"
             "Keep {timestamp} (or {date}+{time}) so files never collide.", width=28),
@@ -62,6 +62,10 @@ GROUPS = (
             tip="The next part starts before this one closes, so nothing is lost."),
         row("Recording", "min_disk_space_gb", "Min free space (GB)", hint="0 = no free-space check",
             tip="New recordings wait while the recordings drive has less free space than this."),
+        row("Recording", "landscape", "Landscape (16:9)", "choice", "off = keep the source shape",
+            "off = as recorded; pad = black bars; blur = blurred background.\n"
+            "A portrait stream is re-encoded to a 1280x720 16:9 frame while the MP4 is remuxed.",
+            choices=("off", "pad", "blur"), width=8),
     )),
     ("YouTube", False, (
         row("YouTube", "live_from_start", "Record from the start of the broadcast", "bool",

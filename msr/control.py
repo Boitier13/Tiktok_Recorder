@@ -337,6 +337,11 @@ def validate_setting(section, key, value) -> str:
         return str(number)
     if (section, key) == ("Clipping", "screenshot_format") and value.lower() not in ("jpg", "jpeg", "png", "webp"):
         raise ControlError("screenshot_format must be jpg, png or webp.", "invalid")
+    if (section, key) == ("Recording", "landscape"):
+        land = value.lower()
+        if land not in ("off", "pad", "blur"):
+            raise ControlError("landscape must be off, pad or blur.", "invalid")
+        return land
     if (section, key) in (("Paths", "streams_dir"), ("Recording", "filename_pattern"),
                           ("Advanced", "ffmpeg_path")) and not value:
         raise ControlError(f"{section}.{key} cannot be empty.", "invalid")

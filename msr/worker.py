@@ -1843,8 +1843,52 @@ def _publish_remux(part_file, mp4_file, logger):
             time.sleep(wait)
 
 
+def landscape_mode(config):
+    """Normalised ``[Recording] landscape``: ``"off"``, ``"pad"`` or ``"blur"``."""
+    raw = str(config.get("Recording", "landscape", fallback="off") or "").strip().lower()
+    return raw if raw in ("off", "pad", "blur") else "off"
+
+
+#: Output frame of a landscape remux — a YouTube-ready 1280x720 (16:9) picture.
+LANDSCAPE_SIZE = (1280, 720)
+
+
+def landscape_filter(mode, width=LANDSCAPE_SIZE[0], height=LANDSCAPE_SIZE[1]):
+    """``-vf`` graph forcing the picture into *width* x *height* 16:9.
+
+    ``pad`` fits the source with black bars; ``blur`` fills the frame with a
+    blurred enlargement of the source and fits the original picture on top.
+    """
+    if mode == "blur":
+        return (
+            f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+            f"crop={width}:{height},boxblur=20:5,"
+            f"split[bg][fg];"
+            f"[fg]scale={width}:{height}:force_original_aspect_ratio=decrease[fgf];"
+            f"[bg][fgf]overlay=(W-w)/2:(H-h)/2"
+        )
+    return preview_scale_filter(width, height)
+
+
+def _probe_video_size(ffmpeg_path, raw_file):
+    """``(width, height)`` of the first video stream, or None if it cannot be read."""
+    ffprobe_path = ffprobe_from_ffmpeg(ffmpeg_path)
+    try:
+        result = _hidden_run(
+            [ffprobe_path, "-v", "quiet", "-print_format", "json",
+             "-show_streams", "-select_streams", "v:0", raw_file],
+            timeout=10,
+        )
+        streams = json.loads(result.stdout or "{}").get("streams") or []
+        w, h = streams[0].get("width"), streams[0].get("height")
+        return (w, h) if (w and h) else None
+    except Exception:
+        return None
+
+
 def remux_to_mp4(raw_file, mp4_file, ffmpeg_path, logger, timeout=600,
-                 progress_cb=None, low_priority=False, cancel_event=None):
+                 progress_cb=None, low_priority=False, cancel_event=None,
+                 landscape="off"):
     """Remux recorded .ts file to MP4 format.
 
     The output is written to ``<mp4>.part``, checked (``verify_remux_output``: size, a readable
@@ -1856,7 +1900,15 @@ def remux_to_mp4(raw_file, mp4_file, ffmpeg_path, logger, timeout=600,
     ``low_priority`` / ``cancel_event`` are for background remuxes: ffmpeg runs
     at below-normal priority, and setting ``cancel_event`` aborts the remux
     (returns ``(False, 0, "cancelled")``, raw file untouched).
+
+    ``landscape`` forces a portrait source to a 16:9 1280x720 frame while it is
+    re-encoded: ``"pad"`` (black bars) or ``"blur"`` (blurred backdrop).  A
+    source already at least 16:9 keeps the plain stream copy, as does an
+    unknown mode.
     """
+    landscape = str(landscape or "off").strip().lower()
+    if landscape not in ("off", "pad", "blur"):
+        landscape = "off"
     part_file = storage.remux_part_path(mp4_file)
     _remove_quietly(part_file)   # left by a crash of an earlier attempt
 
@@ -1874,7 +1926,37 @@ def remux_to_mp4(raw_file, mp4_file, ffmpeg_path, logger, timeout=600,
     except Exception:
         pass
 
-    if has_timed_id3:
+    # Landscape conversion: only a source narrower than 16:9 needs it, and the
+    # re-encode takes far longer than a stream copy — give it a timeout based
+    # on the source's length instead of the copy-sized one the callers computed.
+    convert = landscape in ("pad", "blur")
+    if convert:
+        size = _probe_video_size(ffmpeg_path, raw_file)
+        if size and size[0] * 9 >= size[1] * 16:
+            logger.info(
+                f"Source {size[0]}x{size[1]} is already 16:9 — keeping the stream copy"
+            )
+            convert = False
+        else:
+            src_secs = _probe_container_duration(ffmpeg_path, raw_file)
+            if src_secs:
+                timeout = max(timeout, int(src_secs * 3) + 300)
+            logger.info(
+                f"Landscape remux ({landscape}) — re-encoding to "
+                f"{LANDSCAPE_SIZE[0]}x{LANDSCAPE_SIZE[1]}"
+            )
+
+    if convert:
+        ffmpeg_cmd = [
+            ffmpeg_path, "-i", raw_file,
+            "-map", "0:v?", "-map", "0:a?",
+            "-vf", landscape_filter(landscape),
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+            "-pix_fmt", "yuv420p", "-c:a", "copy",
+            "-movflags", "+faststart",
+            "-loglevel", "error", "-f", "mp4", part_file, "-y",
+        ]
+    elif has_timed_id3:
         ffmpeg_cmd = [
             ffmpeg_path, "-i", raw_file,
             "-map", "0:v?", "-map", "0:a?",
@@ -2005,7 +2087,7 @@ def save_metadata(mp4_file, username, platform, start_time_str, duration_seconds
 
 def process_finished_raw(raw_file, mp4_file, pending_dir, ffmpeg_path, logger,
                          timeout, username, platform, start_wall, elapsed,
-                         stream_title, progress_cb=None):
+                         stream_title, progress_cb=None, landscape="off"):
     """Remux (or move) a finished raw recording into processed/.
 
     Shared by the worker's synchronous stream-end path and the background
@@ -2033,7 +2115,7 @@ def process_finished_raw(raw_file, mp4_file, pending_dir, ffmpeg_path, logger,
 
     success, mp4_size, error = remux_to_mp4(
         raw_file, mp4_file, ffmpeg_path, logger, timeout,
-        progress_cb=progress_cb,
+        progress_cb=progress_cb, landscape=landscape,
     )
     if not success:
         return False, mp4_size, error
@@ -2254,7 +2336,8 @@ def record_worker(args):
 
     # Get configuration
     root_path = config.get('Paths', 'streams_dir', fallback='') or default_streams_dir()
-    quality = config.get('Recording', 'quality', fallback='best')
+    quality = config.get('Recording', 'quality', fallback='480p')
+    landscape = landscape_mode(config)
     max_record_hours = parser_getfloat(config, 'Recording', 'max_record_hours', 12.0)
     min_file_size_mb = parser_getfloat(config, 'Recording', 'min_file_size_mb', 2.0)
     min_disk_space_gb = parser_getfloat(config, 'Recording', 'min_disk_space_gb', 5.0)
@@ -2933,6 +3016,7 @@ def record_worker(args):
                             raw_file, mp4_file, pending_dir, ffmpeg_path, logger,
                             timeout, username, platform, start_wall, elapsed,
                             stream_title, progress_cb=_on_remux_progress,
+                            landscape=landscape,
                         )
                         if success:
                             closing_parts.append({
@@ -3340,7 +3424,7 @@ def record_worker(args):
             success, mp4_size, error = process_finished_raw(
                 raw_file, mp4_file, pending_dir, ffmpeg_path, logger,
                 scaled_timeout, username, platform, start_wall, elapsed,
-                stream_title,
+                stream_title, landscape=landscape,
             )
 
             if success:

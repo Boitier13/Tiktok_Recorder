@@ -30,7 +30,13 @@ from msr.kick_realtime import (
     BROWSER_HEADERS, CENTRIFUGO_MAX_SUBS, cf_connect, cf_refresh, cf_subscribe,
     cf_unsubscribe, negotiate, new_client_id, parse_centrifugo_message, pusher_url,
 )
-from msr.worker import record_worker, remux_to_mp4, save_metadata, verify_remux_output
+from msr.worker import (
+    landscape_mode,
+    record_worker,
+    remux_to_mp4,
+    save_metadata,
+    verify_remux_output,
+)
 
 # ────────────────────────────────────────────────
 #          Background Cleanup Thread
@@ -311,7 +317,8 @@ class BackgroundCleaner:
                         scaled_timeout = max(ffmpeg_timeout, int(file_size_gb * 60) + 120)
                         success, mp4_size, error = remux_to_mp4(
                             raw_file, mp4_file, ffmpeg_path,
-                            logging.getLogger(), scaled_timeout
+                            logging.getLogger(), scaled_timeout,
+                            landscape=landscape_mode(self.config),
                         )
                         if not success:
                             logging.error(f"Cleanup: Failed to process {filename}: {error}")
@@ -2289,10 +2296,12 @@ class StreamRecorder:
             if background:
                 success, mp4_size, error = remux_to_mp4(
                     raw_file, mp4_file, ffmpeg_path, logging.getLogger(), scaled_timeout,
-                    low_priority=True, cancel_event=self._startup_cleanup_cancel)
+                    low_priority=True, cancel_event=self._startup_cleanup_cancel,
+                    landscape=landscape_mode(self.config))
             else:
                 success, mp4_size, error = remux_to_mp4(
-                    raw_file, mp4_file, ffmpeg_path, logging.getLogger(), scaled_timeout)
+                    raw_file, mp4_file, ffmpeg_path, logging.getLogger(), scaled_timeout,
+                    landscape=landscape_mode(self.config))
             if success:
                 try:
                     os.remove(marker)

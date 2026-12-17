@@ -62,6 +62,22 @@ class Case(unittest.TestCase):
             self.assertTrue(control.known_setting(self.cfg_real(), spec["section"], spec["key"]),
                             (spec["section"], spec["key"]))
 
+    def test_landscape_row_offers_the_three_modes_and_defaults_to_off(self):
+        from msr.config import Config
+        spec = next(r for r in op.all_rows()
+                    if (r["section"], r["key"]) == ("Recording", "landscape"))
+        self.assertEqual(spec["choices"], ("off", "pad", "blur"))
+        self.assertEqual(Config.DEFAULT_CONFIG["Recording"]["landscape"], "off")
+
+    def test_quality_choices_top_out_at_720p_and_default_is_480p(self):
+        from msr.config import Config
+        spec = next(r for r in op.all_rows()
+                    if (r["section"], r["key"]) == ("Recording", "quality"))
+        self.assertNotIn("1080p60", spec["choices"])
+        self.assertNotIn("1080p", spec["choices"])
+        self.assertIn("480p", spec["choices"])
+        self.assertEqual(Config.DEFAULT_CONFIG["Recording"]["quality"], "480p")
+
     def cfg_real(self):
         class C:
             class config:

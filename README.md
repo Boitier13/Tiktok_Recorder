@@ -247,7 +247,8 @@ Or leave the password out and set the `MSR_FISHTANK_PASSWORD` environment variab
 | `Paths/streams_dir` | Videos\Multi-Stream Recorder | Where `Recorded`, `Processed`, `Clips` and the log go |
 | `Paths/fallback_dir` | (blank) | Where recording continues if `streams_dir` becomes unreachable. Blank = a folder in the system temp folder; `off` = pause instead. Moved back when the drive returns |
 | `Paths/cookies_file` | auto | Explicit cookies.txt path |
-| `Recording/quality` | best | Stream quality |
+| `Recording/quality` | 480p | Stream quality (`best`, `720p60`, `720p`, `480p`, `worst`); a name the platform does not expose records the best available stream |
+| `Recording/landscape` | off | Force 16:9 while remuxing to MP4: `pad` (black bars), `blur` (blurred background), `off` keeps the source as recorded |
 | `Recording/max_file_size_gb` | 8 | Size split (0 = off) |
 | `Recording/max_record_hours` | 12 | Length split (0 = off) |
 | `Recording/min_disk_space_gb` | 5 | Low-space threshold for the recordings and fallback drives (status, health) |

@@ -14,6 +14,9 @@ on:
       - 'packaging/**'
       - '.github/workflows/build-windows.yml'
 
+permissions:
+  contents: write
+
 jobs:
   portable:
     name: portable Windows ZIP
@@ -168,3 +171,21 @@ jobs:
           path: Multi-Stream-Recorder-portable-win64.zip
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish rolling GitHub release (main only)
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = 'Multi-Stream-Recorder-portable-win64.zip'
+          gh release view portable-latest > $null 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            gh release create portable-latest $zip --prerelease `
+              --title 'Portable Windows build (latest main)' `
+              --notes 'Portable ZIP built by GitHub Actions. Unzip and double-click Multi-Stream-Recorder.exe — nothing else to install (streamlink, yt-dlp and FFmpeg are bundled). Replaced automatically on every green build of main. / ZIP portable construit par GitHub Actions : décompressez et double-cliquez sur Multi-Stream-Recorder.exe.'
+          } else {
+            gh release upload portable-latest $zip --clobber
+            gh release edit portable-latest --notes 'Portable ZIP built by GitHub Actions. Unzip and double-click Multi-Stream-Recorder.exe — nothing else to install (streamlink, yt-dlp and FFmpeg are bundled). Replaced automatically on every green build of main. / ZIP portable construit par GitHub Actions : décompressez et double-cliquez sur Multi-Stream-Recorder.exe.'
+          }

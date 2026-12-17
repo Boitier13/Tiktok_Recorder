@@ -35,7 +35,13 @@ jobs:
 
       - name: Freeze Multi-Stream-Recorder (onedir, no console)
         shell: pwsh
-        run: pyinstaller packaging/multi_stream_recorder.spec
+        run: |
+          pyinstaller packaging/multi_stream_recorder.spec 2>&1 | Tee-Object -FilePath pyi.log
+          if ($LASTEXITCODE -ne 0) {
+            $tail = (Get-Content pyi.log | Select-Object -Last 60) -join '%0A'
+            Write-Output "::error title=PyInstaller failed::$tail"
+            exit 1
+          }
 
       - name: Build the streamlink CLI as a bundled exe
         shell: pwsh

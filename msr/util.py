@@ -267,13 +267,22 @@ def validate_startup(config):
     errors = []
     warnings = []
     warnings.extend(getattr(config, 'coerce_warnings', None) or [])
+    # A frozen build ships ffmpeg.exe / yt-dlp.exe / streamlink.exe next to the
+    # app: pip advice is wrong there, point at the portable ZIP instead.
+    frozen = getattr(sys, "frozen", False)
 
     # ── Required dependencies ──
     # ffmpeg: honour [Advanced] ffmpeg_path (the worker runs exactly that), so a configured
     # path is enough even when ffmpeg is not on PATH.
     ffmpeg_path = (config.get('Advanced', 'ffmpeg_path', fallback='ffmpeg') or 'ffmpeg').strip() or 'ffmpeg'
     if deps.configure_ffmpeg(ffmpeg_path) is None:
-        if ffmpeg_path == 'ffmpeg':
+        if frozen:
+            errors.append(
+                "ffmpeg did not run.  The portable build ships ffmpeg.exe next to "
+                "Multi-Stream-Recorder.exe.\n"
+                "  Re-extract the full portable ZIP (never move the .exe alone)."
+            )
+        elif ffmpeg_path == 'ffmpeg':
             errors.append(
                 "ffmpeg not found in PATH.  ffmpeg is required for remuxing recordings.\n"
                 "  Install: https://ffmpeg.org/download.html\n"
@@ -296,16 +305,22 @@ def validate_startup(config):
             )
 
     if not HAS_YTDLP:
+        fix = ("Re-extract the portable ZIP — yt-dlp.exe must sit next to "
+               "Multi-Stream-Recorder.exe."
+               if frozen else "Install: pip install \"yt-dlp[default]\"")
         warnings.append(
             "yt-dlp not found in PATH.  YouTube, Rumble, TikTok, and custom URL "
             "recording will not work.\n"
-            "  Install: pip install \"yt-dlp[default]\""
+            f"  {fix}"
         )
 
     if not HAS_STREAMLINK:
+        fix = ("Re-extract the portable ZIP — streamlink.exe must sit next to "
+               "Multi-Stream-Recorder.exe."
+               if frozen else "Install: pip install streamlink")
         warnings.append(
             "streamlink not found in PATH.  Kick and Twitch recording will not work.\n"
-            "  Install: pip install streamlink"
+            f"  {fix}"
         )
 
     # ── Config validation ──
@@ -547,17 +562,26 @@ def validate_channel_name(name, platform, existing_channels):
             channel_dedupe_key(k) for k in existing_channels}:
         return False, f"'{ch_key}' is already in the list."
 
-    # Platform-specific tool requirements
+    # Platform-specific tool requirements. In a frozen build pip cannot fix
+    # anything, so point at the portable ZIP instead of a pip command.
     if platform in ("kick", "twitch") and not HAS_STREAMLINK:
+        fix = ("Re-extract the portable ZIP — streamlink.exe must sit next to "
+               "Multi-Stream-Recorder.exe."
+               if getattr(sys, "frozen", False) else
+               "Install: pip install streamlink")
         return False, (
             f"Cannot add {platform.title()} channels — streamlink is not installed.\n"
-            "  Install: pip install streamlink"
+            f"  {fix}"
         )
 
     if platform in ("youtube", "rumble", "tiktok") and not HAS_YTDLP:
+        fix = ("Re-extract the portable ZIP — yt-dlp.exe must sit next to "
+               "Multi-Stream-Recorder.exe."
+               if getattr(sys, "frozen", False) else
+               "Install: pip install \"yt-dlp[default]\"")
         return False, (
             f"Cannot add {platform.title()} channels — yt-dlp is not installed.\n"
-            "  Install: pip install \"yt-dlp[default]\""
+            f"  {fix}"
         )
 
     if platform == "fishtank":

@@ -69,21 +69,14 @@ jobs:
             # Direct latest-asset URL: no API call, no rate limit.
             Invoke-WebRequest -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile 'yt-dlp.exe'
 
-            $zip = 'ffmpeg-release-essentials.zip'
-            $ok = $false
-            foreach ($i in 1..3) {
-              try {
-                Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $zip
-                $ok = $true
-                break
-              } catch {
-                Start-Sleep -Seconds 5
-              }
-            }
-            if (-not $ok) { throw 'ffmpeg download failed after 3 attempts' }
+            # Official BtbN FFmpeg builds: direct GitHub download, no API.
+            $zip = 'ffmpeg-win64.zip'
+            Invoke-WebRequest -Uri 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip' -OutFile $zip
             Expand-Archive -Path $zip -DestinationPath 'ffmpeg-extract'
-            Copy-Item 'ffmpeg-extract\ffmpeg-essentials\bin\ffmpeg.exe' 'ffmpeg.exe'
-            Copy-Item 'ffmpeg-extract\ffmpeg-essentials\bin\ffprobe.exe' 'ffprobe.exe'
+            $bin = (Get-ChildItem 'ffmpeg-extract' -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1).DirectoryName
+            if (-not $bin) { throw 'ffmpeg.exe not found inside the downloaded zip' }
+            Copy-Item (Join-Path $bin 'ffmpeg.exe') 'ffmpeg.exe'
+            Copy-Item (Join-Path $bin 'ffprobe.exe') 'ffprobe.exe'
             Get-Item 'yt-dlp.exe', 'ffmpeg.exe', 'ffprobe.exe' | Select-Object Name, Length
           } catch {
             $msg = ($_ | Out-String).Trim() -replace "`r?`n", '%0A'

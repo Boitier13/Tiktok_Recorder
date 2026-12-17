@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+- **Landscape (16:9) remux** (`[Recording] landscape`, Options → Recording → Landscape (16:9)): a portrait recording — a TikTok live, for example — is re-encoded to a 1280×720 16:9 frame while it is remuxed to MP4. `pad` fits the picture with black bars, `blur` covers the frame with a blurred enlargement of the picture, `off` (the default) keeps the source as recorded. A source that is already at least 16:9 keeps the plain stream copy, and the re-encode timeout grows with the source's length instead of the copy-sized one.
+
+### Changed
+- **Recording quality defaults to 480p** and the Quality list no longer offers 1080p60/1080p — `720p60`, `720p`, `480p`, `best` and `worst` remain. A quality name the platform does not expose now records the best available stream instead of failing (streamlink's comma-separated fallback list), so 480p also works on TikTok, whose streams carry their own names.
+
 ### Fixed
 - CI (Linux): the clip-audio pause test read the process state immediately after SIGSTOP, before the kernel had stopped the process. It now polls until the state is stopped, and until it has left that state after resume, for up to 5 seconds.
 - Library: when the same recording is linked into both `processed` and `Processed`, both folders are remembered. Previously the folder that directory listing returned second was dropped, so the Recordings list could open only one of them. Which one depended on the order the disk returned the names.

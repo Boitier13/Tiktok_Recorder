@@ -163,7 +163,7 @@ class Config:
             'fallback_dir': '',
         },
         'Recording': {
-            'quality': 'best',
+            'quality': '480p',
             'max_record_hours': '12.0',
             'max_file_size_gb': '8.0',   # split when file exceeds this size (0 = off); next capture
                                          # starts first (overlap), then the closed file remuxes in
@@ -176,6 +176,9 @@ class Config:
             'min_file_size_mb': '2.0',
             # Pattern tokens: {username}, {platform}, {date}, {time}, {timestamp}, {title}
             'filename_pattern': '{username}_{timestamp}',
+            # off | pad | blur: while a portrait recording is remuxed to MP4, re-encode it
+            # to a 1280x720 16:9 frame — black bars (pad) or a blurred backdrop (blur).
+            'landscape': 'off',
         },
         'Timeouts': {
             'stream_check_timeout': '30',
@@ -501,6 +504,12 @@ class Config:
             warnings.append(
                 f"screenshot_format '{shot}' is not jpg/png/webp — using jpg"
             )
+            changed = True
+
+        land = (self.get('Recording', 'landscape', fallback='off') or 'off').strip().lower()
+        if land not in ('off', 'pad', 'blur'):
+            self.config.set('Recording', 'landscape', 'off')
+            warnings.append(f"landscape '{land}' is not off/pad/blur — using off")
             changed = True
 
         ffmpeg_path = (self.get('Advanced', 'ffmpeg_path', fallback='') or '').strip()

@@ -1995,6 +1995,19 @@ def build_recording_command_ytdlp_from_start(url, out_stem, config, verbose, str
     return cmd
 
 
+def streamlink_stream_arg(quality):
+    """The streamlink STREAM argument for ``quality``.
+
+    A comma-separated list is streamlink's own fallback chain (its docs show
+    ``"720p,480p,best"``): a name this platform does not expose — TikTok's
+    streams are named ``h264_origin`` and friends, not ``480p`` — records the
+    best available stream instead of the command failing. ``best``/``worst``
+    are synonyms every plugin defines, so they need no fallback.
+    """
+    quality = str(quality or "best")
+    return quality if quality.lower() in ("best", "worst") else f"{quality},best"
+
+
 def build_recording_command_streamlink_kick(url, raw_file, quality, verbose, streamlink_debug):
     """Build an alternate streamlink command for Kick recording.
 
@@ -2005,7 +2018,7 @@ def build_recording_command_streamlink_kick(url, raw_file, quality, verbose, str
     cmd = [
         "streamlink",
         "--http-header", "User-Agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        url, quality,
+        url, streamlink_stream_arg(quality),
         "--retry-streams", "10",
         "--retry-max", "3",
         "--retry-open", "3",
@@ -2039,7 +2052,7 @@ def build_recording_command_streamlink(url, raw_file, quality, platform, config,
         ])
 
     cmd.extend([
-        url, quality,
+        url, streamlink_stream_arg(quality),
         "--retry-streams", "30",
         "--retry-max", "10",
         "--retry-open", "3",

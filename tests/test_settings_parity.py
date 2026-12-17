@@ -43,6 +43,8 @@ class SettingsParityTests(unittest.TestCase):
             (("Timeouts", "poll_interval_minutes", "abc"), "invalid"),
             (("Recording", "split_on_resolution_change", "maybe"), "invalid"),
             (("Clipping", "screenshot_format", "gif"), "invalid"),
+            (("Recording", "landscape", "zoom"), "invalid"),
+            (("Recording", "landscape", "blur"), "ok"),
             (("Paths", "streams_dir", os.path.join(self.tmp.name, "nope")), "invalid"),
             (("Nope", "thing", "1"), "not_found"),
             (("Fishtank", "password_dpapi", "x"), "invalid"),

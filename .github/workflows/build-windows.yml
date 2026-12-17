@@ -54,88 +54,114 @@ jobs:
             --contents-directory _runtime_streamlink `
             --collect-all streamlink `
             --copy-metadata streamlink `
-            packaging/streamlink_entry.py
+            packaging/streamlink_entry.py 2>&1 | Tee-Object -FilePath pyi-streamlink.log
+          if ($LASTEXITCODE -ne 0) {
+            $tail = (Get-Content pyi-streamlink.log | Select-Object -Last 60) -join '%0A'
+            Write-Output "::error title=streamlink freeze failed::$tail"
+            exit 1
+          }
 
       - name: Fetch yt-dlp and FFmpeg builds
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $Headers = @{ 'User-Agent' = 'msr-ci' }
+          try {
+            # Direct latest-asset URL: no API call, no rate limit.
+            Invoke-WebRequest -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile 'yt-dlp.exe'
 
-          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest' -Headers $Headers
-          $asset = $release.assets | Where-Object { $_.name -eq 'yt-dlp.exe' } | Select-Object -First 1
-          if (-not $asset) { throw 'yt-dlp.exe asset not found in latest release' }
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile 'yt-dlp.exe' -Headers $Headers
-
-          $zip = 'ffmpeg-release-essentials.zip'
-          $ok = $false
-          foreach ($i in 1..3) {
-            try {
-              Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $zip
-              $ok = $true
-              break
-            } catch {
-              Start-Sleep -Seconds 5
+            $zip = 'ffmpeg-release-essentials.zip'
+            $ok = $false
+            foreach ($i in 1..3) {
+              try {
+                Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $zip
+                $ok = $true
+                break
+              } catch {
+                Start-Sleep -Seconds 5
+              }
             }
+            if (-not $ok) { throw 'ffmpeg download failed after 3 attempts' }
+            Expand-Archive -Path $zip -DestinationPath 'ffmpeg-extract'
+            Copy-Item 'ffmpeg-extract\ffmpeg-essentials\bin\ffmpeg.exe' 'ffmpeg.exe'
+            Copy-Item 'ffmpeg-extract\ffmpeg-essentials\bin\ffprobe.exe' 'ffprobe.exe'
+            Get-Item 'yt-dlp.exe', 'ffmpeg.exe', 'ffprobe.exe' | Select-Object Name, Length
+          } catch {
+            $msg = ($_ | Out-String).Trim() -replace "`r?`n", '%0A'
+            Write-Output "::error title=Tool download failed::$msg"
+            exit 1
           }
-          if (-not $ok) { throw 'ffmpeg download failed after 3 attempts' }
-          Expand-Archive -Path $zip -DestinationPath 'ffmpeg-extract'
-          Copy-Item 'ffmpeg-extract\ffmpeg-essentials\bin\ffmpeg.exe' 'ffmpeg.exe'
-          Copy-Item 'ffmpeg-extract\ffmpeg-essentials\bin\ffprobe.exe' 'ffprobe.exe'
 
       - name: Assemble the portable folder
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $root = 'dist\Multi-Stream-Recorder'
-          Copy-Item 'dist\streamlink\streamlink.exe' $root
-          Copy-Item 'dist\streamlink\_runtime_streamlink' "$root\_runtime_streamlink" -Recurse
-          Copy-Item 'yt-dlp.exe' $root
-          Copy-Item 'ffmpeg.exe' $root
-          Copy-Item 'ffprobe.exe' $root
-          Copy-Item 'packaging\PORTABLE-README.txt' "$root\PORTABLE-README.txt"
-          Get-ChildItem $root | Select-Object Name, Length
+          try {
+            $root = 'dist\Multi-Stream-Recorder'
+            Copy-Item 'dist\streamlink\streamlink.exe' $root
+            Copy-Item 'dist\streamlink\_runtime_streamlink' "$root\_runtime_streamlink" -Recurse
+            Copy-Item 'yt-dlp.exe' $root
+            Copy-Item 'ffmpeg.exe' $root
+            Copy-Item 'ffprobe.exe' $root
+            Copy-Item 'packaging\PORTABLE-README.txt' "$root\PORTABLE-README.txt"
+            Get-ChildItem $root | Select-Object Name, Length
+          } catch {
+            $msg = ($_ | Out-String).Trim() -replace "`r?`n", '%0A'
+            Write-Output "::error title=Assemble failed::$msg"
+            exit 1
+          }
 
       - name: Smoke-test the tools and the app
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $root = (Resolve-Path 'dist\Multi-Stream-Recorder').Path
-          $env:Path = "$root;$env:Path"
+          try {
+            $root = (Resolve-Path 'dist\Multi-Stream-Recorder').Path
+            $env:Path = "$root;$env:Path"
 
-          & "$root\yt-dlp.exe" --version
-          if ($LASTEXITCODE -ne 0) { throw 'yt-dlp --version failed' }
+            & "$root\yt-dlp.exe" --version
+            if ($LASTEXITCODE -ne 0) { throw "yt-dlp --version failed (exit $LASTEXITCODE)" }
 
-          & "$root\streamlink.exe" --version
-          if ($LASTEXITCODE -ne 0) { throw 'streamlink --version failed' }
+            & "$root\streamlink.exe" --version
+            if ($LASTEXITCODE -ne 0) { throw "streamlink --version failed (exit $LASTEXITCODE)" }
 
-          & "$root\ffmpeg.exe" -version | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw 'ffmpeg -version failed' }
-          & "$root\ffprobe.exe" -version | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw 'ffprobe -version failed' }
+            & "$root\ffmpeg.exe" -version | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "ffmpeg -version failed (exit $LASTEXITCODE)" }
+            & "$root\ffprobe.exe" -version | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "ffprobe -version failed (exit $LASTEXITCODE)" }
 
-          # Windowed exe: no visible output by design, the exit code is the test.
-          & "$root\Multi-Stream-Recorder.exe" --version
-          if ($LASTEXITCODE -ne 0) { throw 'app --version failed' }
+            # Windowed exe: no visible output by design, the exit code is the test.
+            & "$root\Multi-Stream-Recorder.exe" --version
+            if ($LASTEXITCODE -ne 0) { throw "app --version failed (exit $LASTEXITCODE)" }
 
-          # --json runs the full startup gate (dependency checks included).
-          $dataDir = Join-Path $env:RUNNER_TEMP 'msr-smoke'
-          New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
-          & "$root\Multi-Stream-Recorder.exe" --json --data-dir $dataDir
-          if ($LASTEXITCODE -ne 0) { throw 'app --json failed' }
+            # --json runs the full startup gate (dependency checks included).
+            $dataDir = Join-Path $env:RUNNER_TEMP 'msr-smoke'
+            New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+            & "$root\Multi-Stream-Recorder.exe" --json --data-dir $dataDir
+            if ($LASTEXITCODE -ne 0) { throw "app --json failed (exit $LASTEXITCODE)" }
+          } catch {
+            $msg = ($_ | Out-String).Trim() -replace "`r?`n", '%0A'
+            Write-Output "::error title=Smoke test failed::$msg"
+            exit 1
+          }
 
       - name: Launch the real GUI for a few seconds
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $root = (Resolve-Path 'dist\Multi-Stream-Recorder').Path
-          $dataDir = Join-Path $env:RUNNER_TEMP 'msr-gui'
-          New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
-          $proc = Start-Process -FilePath "$root\Multi-Stream-Recorder.exe" `
-            -ArgumentList @('--data-dir', $dataDir) -PassThru
-          Start-Sleep -Seconds 12
-          if ($proc.HasExited) { throw "GUI exited early with code $($proc.ExitCode)" }
-          Stop-Process -Id $proc.Id -Force
+          try {
+            $root = (Resolve-Path 'dist\Multi-Stream-Recorder').Path
+            $dataDir = Join-Path $env:RUNNER_TEMP 'msr-gui'
+            New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+            $proc = Start-Process -FilePath "$root\Multi-Stream-Recorder.exe" `
+              -ArgumentList @('--data-dir', $dataDir) -PassThru
+            Start-Sleep -Seconds 12
+            if ($proc.HasExited) { throw "GUI exited early with code $($proc.ExitCode)" }
+            Stop-Process -Id $proc.Id -Force
+          } catch {
+            $msg = ($_ | Out-String).Trim() -replace "`r?`n", '%0A'
+            Write-Output "::error title=GUI launch failed::$msg"
+            exit 1
+          }
 
       - name: Package the ZIP
         shell: pwsh

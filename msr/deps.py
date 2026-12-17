@@ -260,12 +260,22 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+# A --version probe needs time on older machines: yt-dlp.exe is a onefile
+# build that re-extracts itself on every start, and streamlink boots a whole
+# Python interpreter. A 5 s budget reported working tools as missing on a
+# 2009-era PC ("yt-dlp is not installed" while the exe sat right next to the
+# app). The probes run in parallel, and a tool that is truly absent still
+# fails instantly with FileNotFoundError, so the longer budget only ever
+# applies to tools that do run.
+TOOL_PROBE_TIMEOUT = 20
+
+
 def check_ytdlp():
     """Check if yt-dlp is installed and return version string or None."""
     try:
         result = subprocess.run(
             ["yt-dlp", "--version"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, timeout=TOOL_PROBE_TIMEOUT,
             **no_window_kwargs()
         )
         if result.returncode == 0:
@@ -280,7 +290,7 @@ def check_streamlink():
     try:
         result = subprocess.run(
             ["streamlink", "--version"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, timeout=TOOL_PROBE_TIMEOUT,
             **no_window_kwargs()
         )
         if result.returncode == 0:
@@ -301,7 +311,7 @@ def check_ffmpeg(path="ffmpeg"):
     try:
         result = subprocess.run(
             [path, "-version"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, timeout=TOOL_PROBE_TIMEOUT,
             **no_window_kwargs()
         )
         if result.returncode == 0:
@@ -318,7 +328,7 @@ def check_ffprobe(path="ffprobe"):
     try:
         result = subprocess.run(
             [path or "ffprobe", "-version"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, timeout=TOOL_PROBE_TIMEOUT,
             **no_window_kwargs()
         )
         return result.returncode == 0
@@ -402,7 +412,7 @@ def check_deno():
     try:
         result = subprocess.run(
             ["deno", "--version"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, timeout=TOOL_PROBE_TIMEOUT,
             **no_window_kwargs()
         )
         if result.returncode == 0:

@@ -71,13 +71,23 @@ TOOLS = ("ffmpeg", "streamlink", "yt-dlp")
 
 def tool_issues(versions: dict) -> list[Issue]:
     """versions: tool -> version string or None (could not run)."""
+    import sys
+    frozen = getattr(sys, "frozen", False)
     out = []
     for name in TOOLS:
         if not versions.get(name):
-            hint = ("install ffmpeg and put it on PATH (or set it in Options)" if name == "ffmpeg"
-                    else "open Updates to install it")
-            out.append(Issue(ERROR, f"tool:{name}", f"{name} does not run: {hint}",
-                             "" if name == "ffmpeg" else UPDATES))
+            if frozen:
+                # A portable build already bundles the tools; pip and the
+                # Updates window cannot add anything to it.
+                hint = "re-extract the portable ZIP — the tools must sit next to Multi-Stream-Recorder.exe"
+                action = ""
+            elif name == "ffmpeg":
+                hint = "install ffmpeg and put it on PATH (or set it in Options)"
+                action = ""
+            else:
+                hint = "open Updates to install it"
+                action = UPDATES
+            out.append(Issue(ERROR, f"tool:{name}", f"{name} does not run: {hint}", action))
     return out
 
 

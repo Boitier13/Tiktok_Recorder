@@ -200,8 +200,8 @@ class BackgroundCleaner:
                 # Bug #4 fix: if the worker for this channel is actively
                 # recording, remuxing, or processing, its .ts may be open/
                 # locked (or about to be handled by the worker itself).
-                # Skip the entire channel directory — the worker moves its
-                # own file to PendingDeletion once done.  See busy_dirs
+                # Skip the entire channel directory — the worker deletes its
+                # own file once done.  See busy_dirs
                 # construction above for why the match is done on
                 # (platform, username_dir) rather than a reconstructed key.
                 if (platform, username_dir) in busy_dirs:

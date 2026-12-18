@@ -48,7 +48,8 @@ def row(section, key, label, kind="num", hint="", tip="", applies=NEXT, choices=
 GROUPS = (
     ("Recording", False, (
         row("Recording", "quality", "Quality", "choice", "best = highest available",
-            "streamlink / yt-dlp quality name. Unknown names fall back to best.",
+            "streamlink / yt-dlp quality name. Unknown names fall back to best.\n"
+            "TikTok: 480p/720p select its sd/ld/hd renditions (smaller files).",
             choices=("best", "720p60", "720p", "480p", "worst"), width=10),
         row("Recording", "filename_pattern", "File name", "pattern", "",
             "Tokens: {username} {platform} {date} {time} {timestamp} {title}\n"

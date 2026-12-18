@@ -141,9 +141,10 @@ def find_active_recording_file(recorder, channel_key):
     Resolves the on-disk directory the same way BackgroundCleaner does
     (channel_key_to_dirs), then returns the most recently modified .ts
     file in it. A channel directory normally holds at most one live .ts —
-    older ones are moved to PendingDeletion by the worker as soon as
-    they're remuxed — so "newest by mtime" reliably means "the one still
-    growing," without needing the worker to publish its file path over IPC.
+    older ones are deleted by the worker as soon as they're remuxed
+    (PendingDeletion only as a locked-file fallback) — so "newest by mtime"
+    reliably means "the one still growing," without needing the worker to
+    publish its file path over IPC.
 
     Returns None if the channel has no recognizable directory or no .ts
     file is present (e.g. the stream is still being detected/starting up).
@@ -2126,13 +2127,22 @@ def process_finished_raw(raw_file, mp4_file, pending_dir, ffmpeg_path, logger,
     )
     _log_audio_track(mp4_file, ffmpeg_path, platform, logger)
 
+    # One copy only: the MP4 is verified, the raw has no further use — delete
+    # it right away instead of parking it in PendingDeletion, where it used to
+    # sit for auto_purge_days next to the finished MP4 (two full copies of
+    # every recording for a week). Windows can refuse to delete a file still
+    # held open (antivirus, indexer): retry a few times, then fall back to the
+    # old move so the purge can reclaim the space later rather than the file
+    # accumulating in Recorded/.
     pending_path = os.path.join(pending_dir, os.path.basename(raw_file))
     max_retries = 6
     _move_wait = [5, 10, 10, 15, 15, 15]
     for attempt in range(max_retries):
         try:
-            shutil.move(raw_file, pending_path)
-            logger.info(f"Moved raw to: {pending_path}")
+            os.remove(raw_file)
+            logger.info(f"Raw deleted — single copy kept: {os.path.basename(mp4_file)}")
+            break
+        except FileNotFoundError:
             break
         except PermissionError as e:
             if attempt < max_retries - 1:
@@ -2142,10 +2152,22 @@ def process_finished_raw(raw_file, mp4_file, pending_dir, ffmpeg_path, logger,
                 )
                 time.sleep(wait)
             else:
-                logger.error(f"Move failed after {max_retries} attempts: {e}")
-                logger.info(f"File will be cleaned up on next run: {raw_file}")
-        except Exception as e:
-            logger.error(f"Move failed: {e}")
+                logger.warning(
+                    f"Raw still locked after {max_retries} attempts: {e} — "
+                    f"falling back to PendingDeletion"
+                )
+                try:
+                    shutil.move(raw_file, pending_path)
+                    logger.info(f"Moved raw to: {pending_path}")
+                except Exception as move_err:
+                    logger.error(f"Could not delete or move raw, left for the next run: {move_err}")
+        except OSError as e:
+            logger.error(f"Delete failed: {e} — falling back to PendingDeletion")
+            try:
+                shutil.move(raw_file, pending_path)
+                logger.info(f"Moved raw to: {pending_path}")
+            except Exception as move_err:
+                logger.error(f"Could not delete or move raw, left for the next run: {move_err}")
             break
 
     return True, mp4_size, None
@@ -2248,21 +2270,24 @@ def finalize_recording_group(parts, group_base_name, processed_path, pending_dir
                     pass
             return
 
-        # Move the now-superseded individual parts (mp4 + metadata sidecar)
-        # out of the way into PendingDeletion — same treatment as raw .ts
-        # files — instead of hard-deleting them, in case the stitch needs
-        # to be redone or inspected.
+        # One copy only: the stitched file is verified and contains every
+        # part, so delete the now-superseded segments (mp4 + metadata
+        # sidecar) instead of parking them in PendingDeletion for
+        # auto_purge_days. A file Windows still holds open falls back to
+        # the old move so the purge can reclaim it later.
         for part in parts:
             for src in (part['mp4'], part.get('meta')):
                 if src and os.path.exists(src):
                     try:
-                        dest = os.path.join(pending_dir, os.path.basename(src))
-                        shutil.move(src, dest)
-                    except Exception as e:
-                        logger.warning(
-                            f"Could not move stitched part {os.path.basename(src)} "
-                            f"to PendingDeletion: {e}"
-                        )
+                        os.remove(src)
+                    except OSError:
+                        try:
+                            dest = os.path.join(pending_dir, os.path.basename(src))
+                            shutil.move(src, dest)
+                        except Exception as e:
+                            logger.warning(
+                                f"Could not delete stitched part {os.path.basename(src)}: {e}"
+                            )
 
         shutil.move(merge_tmp, final_file)
 

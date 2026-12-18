@@ -616,13 +616,16 @@ def _remove(path):
 
 
 def finished_successor(src: str) -> str | None:
-    """After a recording ends its .ts is remuxed to Processed/<same path>/<same name>.mp4 and
-    the .ts moved away; the editor follows it there (same timeline)."""
+    """After a recording ends its file moves to Processed/<same path>/<same name>
+    (.mp4 after a remux, .ts in keep-raw mode); the editor follows it there."""
     parts = os.path.normpath(src).split(os.sep)
     for i in range(len(parts) - 1, -1, -1):
         if parts[i].lower() == "recorded":
             parts[i] = "Processed" if parts[i] == "Recorded" else "processed"
-            cand = os.sep.join(parts)
-            cand = os.path.splitext(cand)[0] + ".mp4"
-            return cand if os.path.isfile(cand) else None
+            stem = os.path.splitext(os.sep.join(parts))[0]
+            for ext in (".mp4", ".ts"):
+                cand = stem + ext
+                if os.path.isfile(cand):
+                    return cand
+            return None
     return None

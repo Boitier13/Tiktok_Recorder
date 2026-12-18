@@ -218,7 +218,7 @@ class Tracker:
             hit = None
             try:
                 for folder in channel_dirs(self.config, key, "Processed" if ok else "Recorded"):
-                    found = _newest(folder, (".mp4",) if ok else (".ts",), since)
+                    found = _newest(folder, (".mp4", ".ts") if ok else (".ts",), since)
                     if found and (hit is None or found[0] > hit[0]):
                         hit = found
             except Exception as e:

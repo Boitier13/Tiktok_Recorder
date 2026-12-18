@@ -381,15 +381,18 @@ class CleanupSafetyTests(unittest.TestCase):
         self.assertTrue(os.path.exists(self.raw))
         self.assertFalse(os.path.exists(self.pending()))
 
-    def test_a_cut_off_mp4_is_redone_and_only_then_the_raw_moves(self):
+    def test_a_cut_off_mp4_is_redone_and_only_then_the_raw_is_deleted(self):
         for run in (self.stop_time_pass, self.startup_pass):
             self.setUp()
             self.partial_mp4()
             self.fake.set_modes("ok")
             run()
             self.assertEqual(read_duration(self.mp4), 600, run.__name__)
-            self.assertTrue(os.path.exists(self.pending()), run.__name__)
             self.assertFalse(os.path.exists(self.raw), run.__name__)
+            self.assertFalse(
+                os.path.exists(self.pending()),
+                "single copy: the verified raw is deleted, not parked for a week",
+            )
 
     def test_a_complete_existing_mp4_is_accepted_without_a_remux(self):
         os.makedirs(os.path.dirname(self.mp4), exist_ok=True)
@@ -397,7 +400,20 @@ class CleanupSafetyTests(unittest.TestCase):
         self.fake.set_modes("fail")
         self.stop_time_pass()
         self.assertEqual(self.fake.remuxes(), [])
-        self.assertTrue(os.path.exists(self.pending()))
+        self.assertFalse(os.path.exists(self.raw), "single copy: the raw is deleted")
+        self.assertFalse(os.path.exists(self.pending()))
+
+    def test_keep_raw_mode_lands_the_ts_in_processed(self):
+        # Recording.remux_to_mp4 off (the shipped default): the .ts IS the
+        # finished file — one move into Processed/, no ffmpeg, no parking.
+        self.rec.config.config.set("Recording", "remux_to_mp4", "false")
+        self.fake.set_modes("fail")  # must never be consulted
+        self.stop_time_pass()
+        self.assertEqual(self.fake.remuxes(), [])
+        final_ts = processed_path(self.rec, "kick", "chan", self.NAME + ".ts")
+        self.assertTrue(os.path.exists(final_ts))
+        self.assertFalse(os.path.exists(self.raw))
+        self.assertFalse(os.path.exists(self.pending()))
 
     # -- a failed remux keeps the recording (H3) -----------------------------------------
 
@@ -515,6 +531,24 @@ class StitchSafetyTests(FakeBase):
         self.assertEqual(os.listdir(self.pending_dir), [])
         for part in self.parts:
             self.assertTrue(os.path.exists(part["mp4"]))
+
+    def test_ts_parts_stitch_to_one_ts(self):
+        """Keep-raw groups finish as a single .ts with the raw parts gone."""
+        parts = []
+        for name, dur in (("t_a", 100), ("t_b", 200)):
+            ts = write_media(os.path.join(self.tmp, "Processed", name + ".ts"), RAW_BYTES, dur)
+            parts.append({"mp4": ts, "meta": None, "start_wall": datetime.datetime(2026, 1, 1),
+                          "elapsed": dur, "title": None})
+        self.fake.set_modes("ok")
+        with self.fake.installed():
+            worker_mod.finalize_recording_group(
+                parts, "t", os.path.join(self.tmp, "Processed"), self.pending_dir,
+                self.fake.ffmpeg, 30, "chan", "kick", LOG)
+        final = os.path.join(self.tmp, "Processed", "t.ts")
+        self.assertEqual(read_duration(final), 300)
+        self.assertEqual(os.listdir(self.pending_dir), [])
+        for part in parts:
+            self.assertFalse(os.path.exists(part["mp4"]))
 
 
 class WorkerTooSmallTests(unittest.TestCase):

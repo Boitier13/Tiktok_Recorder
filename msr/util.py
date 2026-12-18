@@ -305,22 +305,16 @@ def validate_startup(config):
             )
 
     if not HAS_YTDLP:
-        fix = ("Re-extract the portable ZIP — yt-dlp.exe must sit next to "
-               "Multi-Stream-Recorder.exe."
-               if frozen else "Install: pip install \"yt-dlp[default]\"")
         warnings.append(
             "yt-dlp not found in PATH.  YouTube, Rumble, TikTok, and custom URL "
             "recording will not work.\n"
-            f"  {fix}"
+            f"  {deps.tool_fix_hint('yt-dlp')}"
         )
 
     if not HAS_STREAMLINK:
-        fix = ("Re-extract the portable ZIP — streamlink.exe must sit next to "
-               "Multi-Stream-Recorder.exe."
-               if frozen else "Install: pip install streamlink")
         warnings.append(
             "streamlink not found in PATH.  Kick and Twitch recording will not work.\n"
-            f"  {fix}"
+            f"  {deps.tool_fix_hint('streamlink')}"
         )
 
     # ── Config validation ──
@@ -513,6 +507,26 @@ def coerce_channel_records(loaded):
     return records, skipped
 
 
+def _ytdlp_ready() -> bool:
+    """True when yt-dlp runs — one live re-probe when the startup probe said no.
+
+    The startup result can be a false negative (first-run antivirus scan of a
+    freshly extracted yt-dlp.exe) and is cached for the whole session; a
+    channel add must not trust that stale no. Either flag counting as ready
+    keeps the module-level binding (patched in tests) meaningful.
+    """
+    if HAS_YTDLP or deps.HAS_YTDLP:
+        return True
+    return deps.recheck_ytdlp()
+
+
+def _streamlink_ready() -> bool:
+    """Like _ytdlp_ready() for streamlink (Kick / Twitch adds)."""
+    if HAS_STREAMLINK or deps.HAS_STREAMLINK:
+        return True
+    return deps.recheck_streamlink()
+
+
 def validate_channel_name(name, platform, existing_channels):
     """Validate a channel name before adding.
 
@@ -531,8 +545,9 @@ def validate_channel_name(name, platform, existing_channels):
             return False, "Custom channels require a full URL.\n  Example: https://rumble.com/some-stream.html"
         if len(name) > 500:
             return False, "URL is too long (max 500 characters)."
-        if not HAS_YTDLP:
-            return False, "Custom URLs require yt-dlp, which is not installed.\n  Install: pip install yt-dlp"
+        if not _ytdlp_ready():
+            return False, ("Custom URLs require yt-dlp, which is not installed.\n"
+                           f"  {deps.tool_fix_hint('yt-dlp')}")
         # Check duplicate
         ch_key = f"custom:{name}"
         if ch_key in existing_channels:
@@ -564,24 +579,16 @@ def validate_channel_name(name, platform, existing_channels):
 
     # Platform-specific tool requirements. In a frozen build pip cannot fix
     # anything, so point at the portable ZIP instead of a pip command.
-    if platform in ("kick", "twitch") and not HAS_STREAMLINK:
-        fix = ("Re-extract the portable ZIP — streamlink.exe must sit next to "
-               "Multi-Stream-Recorder.exe."
-               if getattr(sys, "frozen", False) else
-               "Install: pip install streamlink")
+    if platform in ("kick", "twitch") and not _streamlink_ready():
         return False, (
             f"Cannot add {platform.title()} channels — streamlink is not installed.\n"
-            f"  {fix}"
+            f"  {deps.tool_fix_hint('streamlink')}"
         )
 
-    if platform in ("youtube", "rumble", "tiktok") and not HAS_YTDLP:
-        fix = ("Re-extract the portable ZIP — yt-dlp.exe must sit next to "
-               "Multi-Stream-Recorder.exe."
-               if getattr(sys, "frozen", False) else
-               "Install: pip install \"yt-dlp[default]\"")
+    if platform in ("youtube", "rumble", "tiktok") and not _ytdlp_ready():
         return False, (
             f"Cannot add {platform.title()} channels — yt-dlp is not installed.\n"
-            f"  {fix}"
+            f"  {deps.tool_fix_hint('yt-dlp')}"
         )
 
     if platform == "fishtank":

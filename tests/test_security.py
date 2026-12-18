@@ -3,9 +3,11 @@ import logging
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from msr import deps
 from msr.deps import HAS_STREAMLINK, HAS_YTDLP
 from msr.platforms import (
     FFMPEG_NETWORK_PROTOCOLS,
@@ -129,6 +131,71 @@ class ValidateChannelNameTests(unittest.TestCase):
         ok, msg = validate_channel_name("notacamera", "fishtank", [])
         self.assertFalse(ok)
         self.assertIn("Unknown fishtank camera", msg)
+
+
+class ToolGateRecheckTests(unittest.TestCase):
+    """The Add-channel tool gates re-probe once instead of trusting a stale no.
+
+    The startup probe can miss a freshly extracted yt-dlp.exe (first-run
+    antivirus scan) and the null is cached for the whole session — the gate
+    must retry before refusing the channel.
+    """
+
+    def test_tiktok_gate_passes_after_a_successful_recheck(self):
+        with mock.patch("msr.util.HAS_YTDLP", False), \
+                mock.patch.object(deps, "HAS_YTDLP", False), \
+                mock.patch.object(deps, "recheck_ytdlp", return_value=True) as re:
+            ok, msg = validate_channel_name("somechannel", "tiktok", [])
+        self.assertTrue(ok, msg)
+        re.assert_called_once()
+
+    def test_tiktok_gate_still_fails_when_the_recheck_fails(self):
+        with mock.patch("msr.util.HAS_YTDLP", False), \
+                mock.patch.object(deps, "HAS_YTDLP", False), \
+                mock.patch.object(deps, "recheck_ytdlp", return_value=False):
+            ok, msg = validate_channel_name("somechannel", "tiktok", [])
+        self.assertFalse(ok)
+        self.assertIn("yt-dlp", msg)
+
+    def test_kick_gate_rechecks_streamlink(self):
+        with mock.patch("msr.util.HAS_STREAMLINK", False), \
+                mock.patch.object(deps, "HAS_STREAMLINK", False), \
+                mock.patch.object(deps, "recheck_streamlink", return_value=True) as re:
+            ok, msg = validate_channel_name("asmongold", "kick", [])
+        self.assertTrue(ok, msg)
+        re.assert_called_once()
+
+    def test_custom_url_gate_rechecks_too(self):
+        with mock.patch("msr.util.HAS_YTDLP", False), \
+                mock.patch.object(deps, "HAS_YTDLP", False), \
+                mock.patch.object(deps, "recheck_ytdlp", return_value=True) as re:
+            ok, msg = validate_channel_name("https://example.com/live", "custom", [])
+        self.assertTrue(ok, msg)
+        re.assert_called_once()
+
+    def test_frozen_missing_file_hint_names_the_folder(self):
+        with mock.patch("msr.util.HAS_YTDLP", False), \
+                mock.patch.object(deps, "HAS_YTDLP", False), \
+                mock.patch.object(deps, "recheck_ytdlp", return_value=False), \
+                mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(sys, "executable", r"C:\MSR\Multi-Stream-Recorder.exe"), \
+                mock.patch.object(os.path, "isfile", return_value=False):
+            ok, msg = validate_channel_name("somechannel", "tiktok", [])
+        self.assertFalse(ok)
+        self.assertIn("missing from", msg)
+        self.assertIn("FULL portable ZIP", msg)
+
+    def test_frozen_present_but_blocked_hint(self):
+        with mock.patch("msr.util.HAS_YTDLP", False), \
+                mock.patch.object(deps, "HAS_YTDLP", False), \
+                mock.patch.object(deps, "recheck_ytdlp", return_value=False), \
+                mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(sys, "executable", r"C:\MSR\Multi-Stream-Recorder.exe"), \
+                mock.patch.object(os.path, "isfile", return_value=True):
+            ok, msg = validate_channel_name("somechannel", "tiktok", [])
+        self.assertFalse(ok)
+        self.assertIn("did not run", msg)
+        self.assertIn("antivirus", msg)
 
 
 class CoerceChannelRecordsTests(unittest.TestCase):

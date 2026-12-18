@@ -45,6 +45,15 @@ class TestPlatformDisplay(unittest.TestCase):
         self.assertEqual(cp.guess_platform_from_text("https://x.com/live"), ("custom", "https://x.com/live"))
         self.assertEqual(cp.guess_platform_from_text("plain"), (None, "plain"))
 
+    def test_add_dialog_defaults_to_tiktok(self):
+        import inspect
+        self.assertEqual(cp.DEFAULT_PLATFORM, "tiktok")
+        sig = inspect.signature(cp.open_add_channel_dialog)
+        self.assertEqual(
+            sig.parameters["initial_platform"].default, cp.DEFAULT_PLATFORM,
+            "the Add channel dialog must open on TikTok, not Kick",
+        )
+
 
 class TestLiveState(unittest.TestCase):
     def s(self, status, detail=""):

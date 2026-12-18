@@ -271,34 +271,57 @@ TOOL_PROBE_TIMEOUT = 20
 
 
 def check_ytdlp():
-    """Check if yt-dlp is installed and return version string or None."""
-    try:
-        result = subprocess.run(
-            ["yt-dlp", "--version"],
-            capture_output=True, text=True, timeout=TOOL_PROBE_TIMEOUT,
-            **no_window_kwargs()
-        )
-        if result.returncode == 0:
-            return result.stdout.strip()
-        return None
-    except (FileNotFoundError, subprocess.TimeoutExpired, Exception):
-        return None
+    """Check if yt-dlp is installed and return version string or None.
+
+    A timeout gets exactly one retry: a freshly extracted yt-dlp.exe is
+    scanned by Windows security on its first run and can miss the probe
+    budget — a false "not installed" would then be cached for the whole
+    session. A truly absent tool raises FileNotFoundError on the first
+    attempt and is not retried (fail fast, one launch).
+    """
+    for attempt in (1, 2):
+        try:
+            result = subprocess.run(
+                ["yt-dlp", "--version"],
+                capture_output=True, text=True, timeout=TOOL_PROBE_TIMEOUT,
+                **no_window_kwargs()
+            )
+            if result.returncode == 0:
+                return result.stdout.strip()
+            return None
+        except subprocess.TimeoutExpired:
+            if attempt == 1:
+                continue
+            return None
+        except Exception:
+            return None
+    return None
 
 
 def check_streamlink():
-    """Check if streamlink is installed and return version string or None."""
-    try:
-        result = subprocess.run(
-            ["streamlink", "--version"],
-            capture_output=True, text=True, timeout=TOOL_PROBE_TIMEOUT,
-            **no_window_kwargs()
-        )
-        if result.returncode == 0:
-            # Output is like "streamlink 6.11.0"
-            return result.stdout.strip().replace("streamlink ", "")
-        return None
-    except (FileNotFoundError, subprocess.TimeoutExpired, Exception):
-        return None
+    """Check if streamlink is installed and return version string or None.
+
+    Same one-time timeout retry as check_ytdlp (first-run antivirus scan
+    of a fresh extract); absent tools fail fast without a retry.
+    """
+    for attempt in (1, 2):
+        try:
+            result = subprocess.run(
+                ["streamlink", "--version"],
+                capture_output=True, text=True, timeout=TOOL_PROBE_TIMEOUT,
+                **no_window_kwargs()
+            )
+            if result.returncode == 0:
+                # Output is like "streamlink 6.11.0"
+                return result.stdout.strip().replace("streamlink ", "")
+            return None
+        except subprocess.TimeoutExpired:
+            if attempt == 1:
+                continue
+            return None
+        except Exception:
+            return None
+    return None
 
 
 def check_ffmpeg(path="ffmpeg"):
@@ -359,6 +382,63 @@ def _tool_versions():
         found = {name: f.result() for name, f in futures.items()}
     os.environ[TOOL_VERSIONS_ENV] = json.dumps(found)
     return found
+
+
+def recheck_ytdlp():
+    """Re-run the yt-dlp probe now and update HAS_YTDLP / YTDLP_VERSION.
+
+    The startup probe can be a false negative (first-run antivirus scan of a
+    fresh extract) and its result is cached for the session, so channel
+    validation re-probes once before refusing a channel. Returns True when
+    yt-dlp runs.
+    """
+    global YTDLP_VERSION, HAS_YTDLP
+    version = check_ytdlp()
+    YTDLP_VERSION = version
+    HAS_YTDLP = version is not None
+    _sync_tool_version_cache("yt-dlp", version)
+    return HAS_YTDLP
+
+
+def recheck_streamlink():
+    """Same as recheck_ytdlp() for streamlink (Kick / Twitch)."""
+    global STREAMLINK_VERSION, HAS_STREAMLINK
+    version = check_streamlink()
+    STREAMLINK_VERSION = version
+    HAS_STREAMLINK = version is not None
+    _sync_tool_version_cache("streamlink", version)
+    return HAS_STREAMLINK
+
+
+def _sync_tool_version_cache(name, version):
+    """Keep MSR_TOOL_VERSIONS in step so worker processes inherit the truth."""
+    try:
+        data = json.loads(os.environ.get(TOOL_VERSIONS_ENV) or "{}")
+        if not isinstance(data, dict):
+            data = {}
+    except ValueError:
+        data = {}
+    data[name] = version
+    os.environ[TOOL_VERSIONS_ENV] = json.dumps(data)
+
+
+def tool_fix_hint(tool):
+    """What to tell the user about a missing tool: source install vs portable ZIP.
+
+    The frozen hint is precise on purpose — a file that is absent and a file
+    that exists but does not run (timeout, antivirus) need different actions.
+    """
+    if not getattr(sys, "frozen", False):
+        return ('Install: pip install "yt-dlp[default]"' if tool == "yt-dlp"
+                else "Install: pip install streamlink")
+    exe = f"{tool}.exe"
+    app_dir = os.path.dirname(os.path.abspath(sys.executable))
+    if not os.path.isfile(os.path.join(app_dir, exe)):
+        return (f"{exe} is missing from:\n    {app_dir}\n"
+                "Re-extract the FULL portable ZIP — the tools must sit next to "
+                "Multi-Stream-Recorder.exe.")
+    return (f"{exe} is present but did not run (timeout or blocked).\n"
+            "Allow it in Windows security / antivirus, then try again.")
 
 
 # The ffmpeg the program is configured to use. Starts as the PATH lookup above;

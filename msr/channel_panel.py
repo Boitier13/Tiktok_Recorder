@@ -26,6 +26,10 @@ PLATFORM_LABELS = {
 # Order shown in the Add Channel platform picker.
 ADD_PLATFORMS = ["kick", "twitch", "youtube", "rumble", "tiktok", "fishtank", "custom"]
 
+# The Add channel dialog opens on TikTok (the platform this app is used for
+# most); URL paste / twitch:name detection still overrides it.
+DEFAULT_PLATFORM = "tiktok"
+
 
 def move_list_items(seq, indices, to="top"):
     """Move entries at *indices* to the top or bottom of *seq* (in place).
@@ -343,7 +347,7 @@ def cookie_badge(key, cookie_info, status_entry=None, *, get_status,
 # ── Add Channel dialog (Tk) ──
 
 def open_add_channel_dialog(root, theme, on_add, initial_text="",
-                            initial_platform="kick", dark=None):
+                            initial_platform=DEFAULT_PLATFORM, dark=None):
     """Small modal-ish dialog: name + platform, Enter adds, Esc closes.
 
     *on_add(name, platform)* returns ``(ok, error_message)``. On error the
@@ -354,7 +358,7 @@ def open_add_channel_dialog(root, theme, on_add, initial_text="",
 
     plat, name = guess_platform_from_text(initial_text)
     if plat is None:
-        plat = initial_platform if initial_platform in ADD_PLATFORMS else "kick"
+        plat = initial_platform if initial_platform in ADD_PLATFORMS else DEFAULT_PLATFORM
 
     t = theme
     dlg = tk.Toplevel(root)
@@ -404,7 +408,7 @@ def open_add_channel_dialog(root, theme, on_add, initial_text="",
         if not n:
             err.configure(text="Enter a channel name.")
             return "break"
-        ok, msg = on_add(n, label_to_key.get(plat_var.get(), "kick"))
+        ok, msg = on_add(n, label_to_key.get(plat_var.get(), DEFAULT_PLATFORM))
         if ok:
             dlg.destroy()
         else:

@@ -37,6 +37,9 @@ class FakeConfig:
             ("Timeouts", "ffmpeg_timeout", "600"),
             ("Recording", "min_file_size_mb", min_mb),
             ("Recording", "filename_pattern", pattern),
+            # These tests exercise the remux pipeline; the keep-raw route has
+            # its own dedicated tests (test_single_copy.KeepRawTests).
+            ("Recording", "remux_to_mp4", "true"),
         ):
             if not self.config.has_section(section):
                 self.config.add_section(section)
@@ -50,6 +53,9 @@ class FakeConfig:
 
     def getfloat(self, section, key, fallback=None):
         return self.config.getfloat(section, key, fallback=fallback)
+
+    def getboolean(self, section, key, fallback=None):
+        return self.config.getboolean(section, key, fallback=fallback)
 
 
 class FakeProcess:
@@ -279,7 +285,10 @@ class BackgroundStartupTests(unittest.TestCase):
         self.assertIn("Startup cleanup: Done with chanA_20260101_000000.mp4", text)
         self.assertIn("Startup cleanup: Processed 1 leftover file(s)", text)
         self.assertTrue(os.path.exists(processed_path(rec, "kick", "chanA", "chanA_20260101_000000.mp4")))
-        self.assertTrue(os.path.exists(pending_path(rec, "kick", "chanA", "chanA_20260101_000000.ts")))
+        self.assertFalse(
+            os.path.exists(pending_path(rec, "kick", "chanA", "chanA_20260101_000000.ts")),
+            "single copy: the verified raw is deleted, not parked",
+        )
 
     def test_no_leftovers_launches_normally(self):
         rec = make_recorder(self.tmp)
@@ -445,7 +454,10 @@ class BackgroundStartupTests(unittest.TestCase):
         self.assertFalse(os.path.exists(tiny))
         self.assertIn("Startup cleanup: Removing tiny file chanA_20260101_000000.ts", "\n".join(logs.output))
         self.assertFalse(os.path.exists(big))
-        self.assertTrue(os.path.exists(pending_path(rec, "kick", "chanA", "chanA_20260101_000100.ts")))
+        self.assertFalse(
+            os.path.exists(pending_path(rec, "kick", "chanA", "chanA_20260101_000100.ts")),
+            "single copy: the verified raw is deleted, not parked",
+        )
         self.assertEqual(len(remux.calls), 1)
 
     def test_junk_remux_moves_raw_to_pending_deletion(self):
@@ -491,7 +503,23 @@ class BackgroundStartupTests(unittest.TestCase):
                 mock.patch.object(recorder_mod, "remux_to_mp4", remux):
             rec._process_startup_leftovers(plan, background=True)
         self.assertEqual(remux.calls, [])
-        self.assertTrue(os.path.exists(pending_path(rec, "kick", "chanA", "chanA_20260101_000000.ts")))
+        self.assertFalse(os.path.exists(raw), "single copy: the raw is deleted")
+        self.assertFalse(os.path.exists(pending_path(rec, "kick", "chanA", "chanA_20260101_000000.ts")))
+
+    def test_keep_raw_mode_moves_the_ts_to_processed_without_remux(self):
+        # Recording.remux_to_mp4 off (the shipped default): the leftover .ts
+        # becomes the finished file in Processed/ — no ffmpeg, no parking.
+        rec = make_recorder(self.tmp)
+        rec.config.config.set("Recording", "remux_to_mp4", "false")
+        raw = make_ts(rec, "kick", "chanA", "chanA_20260101_000000.ts", size=4096)
+        plan = rec._plan_startup_cleanup()
+        remux = FakeRemux()
+        with mock.patch.object(recorder_mod, "remux_to_mp4", remux):
+            rec._process_startup_leftovers(plan, background=True)
+        self.assertEqual(remux.calls, [])
+        self.assertTrue(os.path.exists(processed_path(rec, "kick", "chanA", "chanA_20260101_000000.ts")))
+        self.assertFalse(os.path.exists(raw))
+        self.assertFalse(os.path.exists(pending_path(rec, "kick", "chanA", "chanA_20260101_000000.ts")))
 
     def test_partial_mp4_from_interrupted_remux_is_redone(self):
         # The app died mid-remux last time: marker + half an MP4 are on disk.
@@ -602,7 +630,10 @@ class BackgroundStartupTests(unittest.TestCase):
             rec._process_startup_leftovers(plan, background=True)
         self.assertEqual(len(remux.calls), 1)
         self.assertTrue(os.path.exists(processed_path(rec, "kick", "vimp", "vimp_20260101_233000.mp4")))
-        self.assertTrue(os.path.exists(pending_path(rec, "kick", "vimp", "vimp_20260101_233000.ts")))
+        self.assertFalse(
+            os.path.exists(pending_path(rec, "kick", "vimp", "vimp_20260101_233000.ts")),
+            "single copy: the verified raw is deleted, not parked",
+        )
 
     def test_second_run_waits_for_previous_background_pass(self):
         rec = make_recorder(self.tmp)

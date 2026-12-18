@@ -78,6 +78,7 @@ def _coerce_specs():
         ("Clipping", "clip_length_seconds", "int", 30, 5, 1800),
         ("Clipping", "screenshot_quality", "int", 2, 0, 100),
         ("Recording", "split_on_resolution_change", "bool", True, None, None),
+        ("Recording", "remux_to_mp4", "bool", False, None, None),
         ("Cleanup", "purge_on_startup", "bool", True, None, None),
         ("Twitch", "push_enabled", "bool", False, None, None),
         ("YouTube", "live_from_start", "bool", True, None, None),
@@ -179,6 +180,7 @@ class Config:
             # off | pad | blur: while a portrait recording is remuxed to MP4, re-encode it
             # to a 1280x720 16:9 frame — black bars (pad) or a blurred backdrop (blur).
             'landscape': 'off',
+            'remux_to_mp4': 'false',  # keep the raw .ts as the final file (one copy, no ffmpeg)
         },
         'Timeouts': {
             'stream_check_timeout': '30',

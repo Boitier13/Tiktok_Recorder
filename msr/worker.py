@@ -2086,90 +2086,120 @@ def save_metadata(mp4_file, username, platform, start_time_str, duration_seconds
         logging.warning(f"Failed to save metadata: {e}")
 
 
-def process_finished_raw(raw_file, mp4_file, pending_dir, ffmpeg_path, logger,
+def retire_raw_file(raw_file, pending_dir, logger, label="Raw", should_abort=None):
+    """One copy only: delete a finished raw so only the processed file remains.
+
+    Windows can refuse to delete a file still held open (antivirus, indexer):
+    retry a few times, then fall back to PendingDeletion so the purge can
+    reclaim the space later instead of it sitting in Recorded/ next to its
+    finished copy. Returns True when the raw is gone (deleted or parked),
+    False when it is still in place — the caller retries on the next pass.
+    """
+    pending_path = os.path.join(pending_dir, os.path.basename(raw_file))
+    waits = [5, 10, 10, 15, 15, 15]
+    for attempt in range(6):
+        if should_abort is not None and should_abort():
+            return False
+        try:
+            os.remove(raw_file)
+            logger.info(f"{label} deleted: {os.path.basename(raw_file)} (single copy kept)")
+            return True
+        except FileNotFoundError:
+            return True
+        except PermissionError as e:
+            if attempt < 5:
+                wait = waits[attempt]
+                logger.warning(
+                    f"{label} locked, retrying in {wait}s… (attempt {attempt + 1}/6)"
+                )
+                time.sleep(wait)
+                continue
+            logger.warning(
+                f"{label} still locked after 6 attempts: {e} — falling back to PendingDeletion"
+            )
+        except OSError as e:
+            logger.error(f"{label} delete failed: {e} — falling back to PendingDeletion")
+        try:
+            shutil.move(raw_file, pending_path)
+            logger.info(f"Moved {label.lower()} to: {pending_path}")
+            return True
+        except Exception as move_err:
+            logger.error(
+                f"Could not delete or move {label.lower()}, left for the next pass: {move_err}"
+            )
+            return False
+    return False
+
+
+def process_finished_raw(raw_file, final_file, pending_dir, ffmpeg_path, logger,
                          timeout, username, platform, start_wall, elapsed,
-                         stream_title, progress_cb=None, landscape="off"):
-    """Remux (or move) a finished raw recording into processed/.
+                         stream_title, progress_cb=None, landscape="off",
+                         remux=True):
+    """Move or remux a finished raw recording into processed/ — one copy only.
 
     Shared by the worker's synchronous stream-end path and the background
     thread used after a size/resolution split. Does not update status_queue
     — the caller decides whether the channel is still recording.
 
-    Returns ``(success, mp4_size, error)``.
+    ``final_file`` is where the recording must end up; the caller computes it
+    from ``remux`` (keep-raw mode ends in ``.ts``, a remux in ``.mp4``).
+    ``remux=False`` keeps the raw .ts as the finished file — a plain move,
+    no ffmpeg pass, no second copy (Landscape pad/blur always re-encodes).
+
+    Returns ``(success, final_size, error)``.
     """
     already_mp4 = raw_file.endswith(".mp4")
     if already_mp4:
         logger.info("Raw file is already MP4 — skipping remux, moving directly to processed")
         try:
-            shutil.move(raw_file, mp4_file)
-            mp4_size = os.path.getsize(mp4_file)
-            logger.info(f"Moved to processed: {os.path.basename(mp4_file)} ({human_size(mp4_size)})")
+            shutil.move(raw_file, final_file)
+            mp4_size = os.path.getsize(final_file)
+            logger.info(f"Moved to processed: {os.path.basename(final_file)} ({human_size(mp4_size)})")
         except Exception as _mv_err:
             logger.error(f"Failed to move MP4 to processed: {_mv_err}")
             return False, 0, str(_mv_err)
         save_metadata(
-            mp4_file, username, platform,
+            final_file, username, platform,
             start_wall.isoformat(), elapsed, stream_title,
         )
-        _log_audio_track(mp4_file, ffmpeg_path, platform, logger)
+        _log_audio_track(final_file, ffmpeg_path, platform, logger)
         return True, mp4_size, None
 
+    if not remux and str(landscape or "off").strip().lower() in ("off", ""):
+        # Keep-raw mode: the .ts itself is the finished recording. One move
+        # into processed/ — no remux, no second copy, no pending parking.
+        try:
+            shutil.move(raw_file, final_file)
+            final_size = os.path.getsize(final_file)
+            logger.info(
+                f"Raw kept as-is (no remux): {os.path.basename(final_file)} ({human_size(final_size)})"
+            )
+        except Exception as _mv_err:
+            logger.error(f"Keep-raw move failed: {_mv_err}")
+            return False, 0, str(_mv_err)
+        save_metadata(
+            final_file, username, platform,
+            start_wall.isoformat(), elapsed, stream_title,
+        )
+        _log_audio_track(final_file, ffmpeg_path, platform, logger)
+        return True, final_size, None
+
     success, mp4_size, error = remux_to_mp4(
-        raw_file, mp4_file, ffmpeg_path, logger, timeout,
+        raw_file, final_file, ffmpeg_path, logger, timeout,
         progress_cb=progress_cb, landscape=landscape,
     )
     if not success:
         return False, mp4_size, error
 
     save_metadata(
-        mp4_file, username, platform,
+        final_file, username, platform,
         start_wall.isoformat(), elapsed, stream_title,
     )
-    _log_audio_track(mp4_file, ffmpeg_path, platform, logger)
+    _log_audio_track(final_file, ffmpeg_path, platform, logger)
 
-    # One copy only: the MP4 is verified, the raw has no further use — delete
-    # it right away instead of parking it in PendingDeletion, where it used to
-    # sit for auto_purge_days next to the finished MP4 (two full copies of
-    # every recording for a week). Windows can refuse to delete a file still
-    # held open (antivirus, indexer): retry a few times, then fall back to the
-    # old move so the purge can reclaim the space later rather than the file
-    # accumulating in Recorded/.
-    pending_path = os.path.join(pending_dir, os.path.basename(raw_file))
-    max_retries = 6
-    _move_wait = [5, 10, 10, 15, 15, 15]
-    for attempt in range(max_retries):
-        try:
-            os.remove(raw_file)
-            logger.info(f"Raw deleted — single copy kept: {os.path.basename(mp4_file)}")
-            break
-        except FileNotFoundError:
-            break
-        except PermissionError as e:
-            if attempt < max_retries - 1:
-                wait = _move_wait[attempt]
-                logger.warning(
-                    f"File locked, retrying in {wait}s… (attempt {attempt + 1}/{max_retries})"
-                )
-                time.sleep(wait)
-            else:
-                logger.warning(
-                    f"Raw still locked after {max_retries} attempts: {e} — "
-                    f"falling back to PendingDeletion"
-                )
-                try:
-                    shutil.move(raw_file, pending_path)
-                    logger.info(f"Moved raw to: {pending_path}")
-                except Exception as move_err:
-                    logger.error(f"Could not delete or move raw, left for the next run: {move_err}")
-        except OSError as e:
-            logger.error(f"Delete failed: {e} — falling back to PendingDeletion")
-            try:
-                shutil.move(raw_file, pending_path)
-                logger.info(f"Moved raw to: {pending_path}")
-            except Exception as move_err:
-                logger.error(f"Could not delete or move raw, left for the next run: {move_err}")
-            break
-
+    # One copy only: the remuxed file is verified — retire the raw (delete
+    # it; PendingDeletion only as a locked-file fallback).
+    retire_raw_file(raw_file, pending_dir, logger, label="Raw")
     return True, mp4_size, None
 
 
@@ -2231,8 +2261,10 @@ def finalize_recording_group(parts, group_base_name, processed_path, pending_dir
 
     logger.info(f"Stitching {len(parts)} reconnect segments into one continuous recording...")
 
-    final_file = os.path.join(processed_path, f"{group_base_name}.mp4")
-    merge_tmp = os.path.join(processed_path, f"{group_base_name}.merging.mp4")
+    # Keep-raw groups end in .ts — one extension for the whole group.
+    part_ext = os.path.splitext(str(parts[0].get("mp4") or ""))[1] or ".mp4"
+    final_file = os.path.join(processed_path, f"{group_base_name}{part_ext}")
+    merge_tmp = os.path.join(processed_path, f"{group_base_name}.merging{part_ext}")
     list_file = os.path.join(processed_path, f"{group_base_name}.concat_list.txt")
 
     try:
@@ -2363,6 +2395,11 @@ def record_worker(args):
     root_path = config.get('Paths', 'streams_dir', fallback='') or default_streams_dir()
     quality = config.get('Recording', 'quality', fallback='480p')
     landscape = landscape_mode(config)
+    # Keep-raw mode: unless a remux was asked for (or a landscape conversion,
+    # which always re-encodes), the raw .ts itself is the finished file.
+    keep_raw_ts = (
+        not config.getboolean('Recording', 'remux_to_mp4', fallback=False)
+    ) and landscape == "off"
     max_record_hours = parser_getfloat(config, 'Recording', 'max_record_hours', 12.0)
     min_file_size_mb = parser_getfloat(config, 'Recording', 'min_file_size_mb', 2.0)
     min_disk_space_gb = parser_getfloat(config, 'Recording', 'min_disk_space_gb', 5.0)
@@ -2989,7 +3026,10 @@ def record_worker(args):
                 nonlocal group_parts, group_base_name, last_status
                 nonlocal consecutive_small_remux_fails, _small_remux_backoff
                 nonlocal _crash_backoff, _consecutive_micro_frags, _micro_frag_backoff
+                # Keep-raw mode: the .ts itself is the final file.
                 mp4_out = os.path.join(processed_path, f"{closed_base}.mp4")
+                if keep_raw_ts and not closed_raw.endswith(".mp4"):
+                    mp4_out = os.path.splitext(mp4_out)[0] + ".ts"
                 scaled_timeout = max(
                     ffmpeg_timeout, int(closed_size / (1024 ** 3) * 60) + 120
                 )
@@ -3037,11 +3077,13 @@ def record_worker(args):
                             if not raw_file:
                                 logger.error("From-start parts could not be merged - kept for the next start")
                                 return
+                        keep_this = keep_raw_ts and not raw_file.endswith(".mp4")
                         success, mp4_size, error = process_finished_raw(
                             raw_file, mp4_file, pending_dir, ffmpeg_path, logger,
                             timeout, username, platform, start_wall, elapsed,
                             stream_title, progress_cb=_on_remux_progress,
                             landscape=landscape,
+                            remux=not keep_this,
                         )
                         if success:
                             closing_parts.append({
@@ -3407,9 +3449,14 @@ def record_worker(args):
                 time.sleep(random.uniform(5, 15))
                 continue
 
-            # Remux to MP4 (or skip if yt-dlp already produced an MP4)
+            # Final file: MP4 after a remux/landscape conversion, otherwise the
+            # raw .ts itself (keep-raw mode — one file, no second copy).
             mp4_file = os.path.join(processed_path, f"{base_name}.mp4")
             already_mp4 = raw_file.endswith(".mp4")
+            keep_raw = keep_raw_ts and not already_mp4
+            final_file = (
+                os.path.splitext(mp4_file)[0] + ".ts" if keep_raw else mp4_file
+            )
             file_size_gb = file_size / (1024 ** 3)
             scaled_timeout = max(ffmpeg_timeout, int(file_size_gb * 60) + 120)
 
@@ -3425,7 +3472,7 @@ def record_worker(args):
                 continue
 
             # Stream ended or user stopped — remux on this worker before looping
-            if already_mp4:
+            if already_mp4 or keep_raw:
                 new_status = {
                     "status": "Processing...",
                     "detail": human_size(file_size),
@@ -3447,9 +3494,10 @@ def record_worker(args):
                 last_status = new_status.copy()
 
             success, mp4_size, error = process_finished_raw(
-                raw_file, mp4_file, pending_dir, ffmpeg_path, logger,
+                raw_file, final_file, pending_dir, ffmpeg_path, logger,
                 scaled_timeout, username, platform, start_wall, elapsed,
                 stream_title, landscape=landscape,
+                remux=not keep_raw,
             )
 
             if success:
@@ -3464,8 +3512,8 @@ def record_worker(args):
                 # it can be stitched together with any sibling reconnect
                 # segments once the session is known to be over.
                 group_parts.append({
-                    'mp4': mp4_file,
-                    'meta': mp4_file.rsplit('.', 1)[0] + '.meta.json',
+                    'mp4': final_file,
+                    'meta': final_file.rsplit('.', 1)[0] + '.meta.json',
                     'start_wall': start_wall,
                     'elapsed': elapsed,
                     'title': stream_title,

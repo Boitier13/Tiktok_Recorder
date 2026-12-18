@@ -86,5 +86,48 @@ class SingleCopyTests(unittest.TestCase):
         )
 
 
+class KeepRawTests(unittest.TestCase):
+    """Keep-raw mode (Recording.remux_to_mp4 off): the .ts IS the finished file."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.raw = os.path.join(self.tmp.name, "rec.ts")
+        with open(self.raw, "wb") as f:
+            f.write(b"x" * 1024)
+        self.pending = os.path.join(self.tmp.name, "PendingDeletion")
+        os.makedirs(self.pending)
+        self.processed = os.path.join(self.tmp.name, "Processed")
+        os.makedirs(self.processed)
+        self.final = os.path.join(self.processed, "rec.ts")
+
+    def _run(self):
+        with mock.patch.object(worker_mod, "remux_to_mp4") as remux, \
+                mock.patch.object(worker_mod, "_log_audio_track"):
+            result = worker_mod.process_finished_raw(
+                self.raw, self.final, self.pending, "ffmpeg",
+                mock.Mock(), 60, "user", "tiktok",
+                datetime.datetime.now().astimezone(), 60.0,
+                "title", landscape="off", remux=False,
+            )
+        return result, remux
+
+    def test_keep_raw_moves_the_ts_and_never_remuxes(self):
+        (success, size, err), remux = self._run()
+        self.assertTrue(success, err)
+        remux.assert_not_called()
+        self.assertFalse(os.path.exists(self.raw), "one copy only — the raw moves")
+        self.assertTrue(os.path.exists(self.final))
+        self.assertEqual(os.path.getsize(self.final), 1024)  # pure move, bytes untouched
+        self.assertNotIn("rec.mp4", os.listdir(self.processed))  # no .mp4 twin
+        self.assertEqual(os.listdir(self.pending), [])  # never parked
+        self.assertEqual(size, 1024)
+
+    def test_keep_raw_writes_the_metadata_sidecar(self):
+        (success, _, err), _ = self._run()
+        self.assertTrue(success, err)
+        self.assertTrue(os.path.exists(os.path.join(self.processed, "rec.meta.json")))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -51,6 +51,11 @@ GROUPS = (
             "streamlink / yt-dlp quality name. Unknown names fall back to best.\n"
             "TikTok: 480p/720p select its sd/ld/hd renditions (smaller files).",
             choices=("best", "720p60", "720p", "480p", "worst"), width=10),
+        row("Recording", "remux_to_mp4", "Remux to MP4", "bool",
+            tip="Off = the raw .ts itself is the finished file: one file, no conversion,\n"
+                "no second copy (VLC plays .ts; Explorer shows no preview thumbnails).\n"
+                "On = each recording is remuxed to MP4 (raw deleted after verification).\n"
+                "Landscape (pad/blur) always writes an MP4 either way."),
         row("Recording", "filename_pattern", "File name", "pattern", "",
             "Tokens: {username} {platform} {date} {time} {timestamp} {title}\n"
             "Keep {timestamp} (or {date}+{time}) so files never collide.", width=28),

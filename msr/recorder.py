@@ -34,6 +34,7 @@ from msr.worker import (
     landscape_mode,
     record_worker,
     remux_to_mp4,
+    retire_raw_file,
     save_metadata,
     verify_remux_output,
 )
@@ -296,6 +297,30 @@ class BackgroundCleaner:
                     mp4_filename = filename[:-len('.ts')] + '.mp4'
                     mp4_file = os.path.join(processed_path, mp4_filename)
 
+                    # Keep-raw mode (Recording.remux_to_mp4 off, no landscape):
+                    # the .ts IS the finished recording — one move, no ffmpeg.
+                    do_remux = (self.config.getboolean("Recording", "remux_to_mp4", fallback=False)
+                                or landscape_mode(self.config) != "off")
+                    if not do_remux:
+                        final_ts = os.path.splitext(mp4_file)[0] + ".ts"
+                        if os.path.exists(final_ts):
+                            # Same recording already finished (crash mid-move): one copy.
+                            try:
+                                os.remove(raw_file)
+                                logging.info(f"Cleanup: Duplicate raw {filename} removed")
+                            except Exception as rm_err:
+                                logging.warning(f"Cleanup: Could not remove duplicate {filename}: {rm_err}")
+                                found_locked = True
+                            continue
+                        try:
+                            shutil.move(raw_file, final_ts)
+                            logging.info(f"Cleanup: Kept raw recording as {os.path.basename(final_ts)}")
+                            self._report("finished", platform, username_dir, final_ts, ok=True)
+                        except Exception as mv_err:
+                            logging.warning(f"Cleanup: Could not move {filename}: {mv_err}")
+                            found_locked = True
+                        continue
+
                     # Only take the "already remuxed" shortcut if the existing MP4 passes the same
                     # check a fresh remux must (readable, as long as the .ts).  Anything else is a
                     # stale partial: it is redone to a .part and replaces the old file only once the
@@ -338,29 +363,17 @@ class BackgroundCleaner:
                                 logging.warning(f"Cleanup: Could not move {filename} to PendingDeletion: {move_err}")
                             continue
 
-                    pending_path = os.path.join(pending_dir, filename)
-                    max_retries = 5
-                    moved = False
-                    for attempt in range(max_retries):
-                        if self._stop_event.is_set():
-                            return found_locked
-                        try:
-                            shutil.move(raw_file, pending_path)
-                            logging.info(f"Cleanup: Successfully processed {mp4_filename}")
-                            self._report("finished", platform, username_dir, mp4_file, ok=True)
-                            moved = True
-                            break
-                        except PermissionError:
-                            if attempt < max_retries - 1:
-                                wait_time = 3 * (attempt + 1)
-                                logging.warning(f"Cleanup: File locked, retrying in {wait_time}s…")
-                                time.sleep(wait_time)
-                            else:
-                                logging.warning(f"Cleanup: Could not move {filename} after {max_retries} attempts")
-                                found_locked = True
-                        except Exception as e:
-                            logging.error(f"Cleanup: Failed to move {filename}: {e}")
-                            break
+                    # One copy only: the MP4 is verified — delete the raw,
+                    # PendingDeletion only as a locked-file fallback.
+                    if retire_raw_file(
+                        raw_file, pending_dir, logging.getLogger(),
+                        label="Cleanup raw",
+                        should_abort=self._stop_event.is_set,
+                    ):
+                        logging.info(f"Cleanup: Successfully processed {mp4_filename}")
+                        self._report("finished", platform, username_dir, mp4_file, ok=True)
+                    else:
+                        found_locked = True
 
         if found_any:
             logging.info("Cleanup: Pass complete")
@@ -464,6 +477,24 @@ def remove_stale_remux_parts(processed_base, logger=None):
 #          Auto-Purge PendingDeletion
 # ────────────────────────────────────────────────
 
+#: Containers a finished recording may live in (one copy may be any of them).
+_DUP_FINAL_EXTS = (".mp4", ".ts", ".mkv", ".webm", ".mov", ".flv", ".m4v")
+
+
+def _pending_is_duplicate(filepath, pending_base, processed_base):
+    """Is this parked file already present as a finished recording?
+
+    Legacy builds parked every raw .ts in PendingDeletion after the remux,
+    leaving two full copies of each recording on disk for ``auto_purge_days``.
+    """
+    try:
+        rel = os.path.relpath(filepath, pending_base)
+    except ValueError:
+        return False
+    stem = os.path.splitext(os.path.join(processed_base, rel))[0]
+    return any(os.path.isfile(stem + ext) for ext in _DUP_FINAL_EXTS)
+
+
 def purge_old_pending_files(root_path, max_age_days, logger=None):
     """Delete files in PendingDeletion that are older than max_age_days.
 
@@ -485,6 +516,8 @@ def purge_old_pending_files(root_path, max_age_days, logger=None):
             return 0
         pending_base = others[0]
 
+    _, processed_base, _ = layout_bases(root_path)
+
     if logger:
         logger.info(f"PendingDeletion purge: scanning for files older than {max_age_days} day(s)...")
 
@@ -502,6 +535,16 @@ def purge_old_pending_files(root_path, max_age_days, logger=None):
                 # file-creation time (reset when the file is moved), so it correctly
                 # reflects when the file landed in PendingDeletion rather than when
                 # the original recording started.
+                # A parked raw whose finished copy already exists is a legacy
+                # duplicate (pre-single-copy builds parked every raw): reclaim
+                # it now instead of waiting out the age window with two full
+                # copies on disk.
+                if _pending_is_duplicate(filepath, pending_base, processed_base):
+                    os.remove(filepath)
+                    deleted += 1
+                    if logger:
+                        logger.info(f"Purged duplicate: {filepath}")
+                    continue
                 file_age_ts = max(stat.st_mtime, stat.st_ctime)
                 if file_age_ts < cutoff:
                     os.remove(filepath)
@@ -2275,6 +2318,27 @@ class StreamRecorder:
         # died mid-remux the marker survives and the partial MP4 is redone.
         marker = mp4_file + ".remuxing"
 
+        # Keep-raw mode: the .ts itself is the finished recording — one move.
+        do_remux = (self.config.getboolean("Recording", "remux_to_mp4", fallback=False)
+                    or landscape_mode(self.config) != "off")
+        if not do_remux:
+            final_ts = os.path.splitext(mp4_file)[0] + ".ts"
+            if os.path.exists(final_ts):
+                try:
+                    os.remove(raw_file)
+                    logging.info("Startup cleanup: duplicate raw removed")
+                except Exception as e:
+                    logging.warning(f"Startup cleanup: could not remove duplicate {filename}: {e}")
+                    return "error"
+                return "done"
+            try:
+                shutil.move(raw_file, final_ts)
+                logging.info(f"Startup cleanup: kept raw recording as {os.path.basename(final_ts)}")
+                return "done"
+            except Exception as e:
+                logging.warning(f"Startup cleanup: could not move {filename}: {e}")
+                return "error"
+
         mp4_ok = False
         if os.path.exists(mp4_file) and not os.path.exists(marker):
             mp4_ok, why = verify_remux_output(raw_file, mp4_file, ffmpeg_path, logging.getLogger())
@@ -2337,11 +2401,12 @@ class StreamRecorder:
                     logging.warning(f"Startup cleanup: Could not move {filename} to PendingDeletion: {move_err}")
                 return "error"
 
-        try:
-            pending_path = os.path.join(pending_dir, filename)
-            shutil.move(raw_file, pending_path)
+        # One copy only: delete the raw (PendingDeletion only as a fallback).
+        if retire_raw_file(raw_file, pending_dir, logging.getLogger(),
+                           label="Startup raw"):
             logging.info(f"Startup cleanup: Done with {mp4_filename}")
             return "done"
-        except Exception as e:
-            logging.warning(f"Startup cleanup: Could not move {filename}: {e}")
-            return "error"
+        logging.warning(
+            f"Startup cleanup: {filename} could not be disposed of, retried next start"
+        )
+        return "error"

@@ -471,7 +471,7 @@ class CleanupSafetyTests(unittest.TestCase):
 
 
 class StitchSafetyTests(FakeBase):
-    """finalize_recording_group: the parts are only moved away once the stitched file is verified."""
+    """finalize_recording_group: the parts are only deleted once the stitched file is verified."""
 
     def setUp(self):
         super().setUp()
@@ -494,7 +494,11 @@ class StitchSafetyTests(FakeBase):
         self.stitch("ok")
         final = os.path.join(self.tmp, "Processed", "g.mp4")
         self.assertEqual(read_duration(final), 300)
-        self.assertEqual(sorted(os.listdir(self.pending_dir)), ["g_a.mp4", "g_b.mp4"])
+        # One copy only: the superseded parts are deleted, not parked in
+        # PendingDeletion next to the stitched file for a week.
+        self.assertEqual(os.listdir(self.pending_dir), [])
+        for part in self.parts:
+            self.assertFalse(os.path.exists(part["mp4"]))
 
     def test_a_truncated_stitch_leaves_the_parts_alone(self):
         with self.assertLogs(level="ERROR"):

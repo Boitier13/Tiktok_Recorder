@@ -1995,17 +1995,34 @@ def build_recording_command_ytdlp_from_start(url, out_stem, config, verbose, str
     return cmd
 
 
-def streamlink_stream_arg(quality):
+def streamlink_stream_arg(quality, platform=None):
     """The streamlink STREAM argument for ``quality``.
 
     A comma-separated list is streamlink's own fallback chain (its docs show
-    ``"720p,480p,best"``): a name this platform does not expose — TikTok's
-    streams are named ``h264_origin`` and friends, not ``480p`` — records the
+    ``"720p,480p,best"``): a name this platform does not expose records the
     best available stream instead of the command failing. ``best``/``worst``
     are synonyms every plugin defines, so they need no fallback.
+
+    TikTok names its renditions ``h264_origin`` / ``h264_hd`` / ``h264_sd`` /
+    ``h264_ld`` (origin ≫ hd > sd > ld by weight) and offers nothing called
+    ``480p``, so the generic chain always resolved to origin — the full
+    source bitrate, ~1.4 GB per hour. Map the generic names onto TikTok's
+    tiers (each chain still ends in ``best`` as the safety net) so the
+    configured quality finally means smaller files there.
     """
     quality = str(quality or "best")
-    return quality if quality.lower() in ("best", "worst") else f"{quality},best"
+    if quality.lower() in ("best", "worst"):
+        return quality
+    if str(platform or "").lower() == "tiktok":
+        tiers = {
+            "720p60": "h264_hd_60,h264_hd,best",
+            "720p": "h264_hd,h264_sd,best",
+            "480p": "h264_sd,h264_ld,h264_hd,best",
+        }
+        mapped = tiers.get(quality)
+        if mapped:
+            return mapped
+    return f"{quality},best"
 
 
 def build_recording_command_streamlink_kick(url, raw_file, quality, verbose, streamlink_debug):
@@ -2052,7 +2069,7 @@ def build_recording_command_streamlink(url, raw_file, quality, platform, config,
         ])
 
     cmd.extend([
-        url, streamlink_stream_arg(quality),
+        url, streamlink_stream_arg(quality, platform),
         "--retry-streams", "30",
         "--retry-max", "10",
         "--retry-open", "3",
